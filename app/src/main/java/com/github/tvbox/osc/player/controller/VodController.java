@@ -46,6 +46,7 @@ import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.ui.adapter.ParseAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
+import com.github.tvbox.osc.util.AdSkipCoordinator;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.PlayerHelper;
@@ -524,6 +525,7 @@ public class VodController extends BaseController {
             public void onStopTrackingTouch(SeekBar seekBar) {
                 long duration = mControlWrapper.getDuration();
                 long newPosition = (duration * seekBar.getProgress()) / seekBar.getMax();
+                AdSkipCoordinator.noteUserSeek();
                 mControlWrapper.seekTo((int) newPosition);
                 mIsDragging = false;
                 mControlWrapper.startProgress();
@@ -1141,6 +1143,18 @@ public class VodController extends BaseController {
                 listener.playNext(true);
             }
         }
+        if (!isPaused) {
+            long etMs = 0L;
+            try {
+                int etVal = mPlayerConfig.getInt("et");
+                if (etVal > 0) etMs = etVal * 1000L;
+            } catch (JSONException ignored) {
+            }
+            long skipTo = AdSkipCoordinator.onProgress(position, duration, isPaused, mIsDragging, etMs);
+            if (skipTo >= 0L) {
+                mControlWrapper.seekTo((int) skipTo);
+            }
+        }
         // takagen99 : Calculate finish time
         long TimeRemaining = mControlWrapper.getDuration() - mControlWrapper.getCurrentPosition();
         Calendar date = Calendar.getInstance();
@@ -1179,6 +1193,7 @@ public class VodController extends BaseController {
     public void tvSlideStop() {
         if (!simSlideStart)
             return;
+        AdSkipCoordinator.noteUserSeek();
         mControlWrapper.seekTo(simSeekPosition);
         if (!mControlWrapper.isPlaying())
             mControlWrapper.start();
@@ -1261,6 +1276,7 @@ public class VodController extends BaseController {
                 break;
             case VideoView.STATE_PLAYING:
                 isPaused = false;
+                AdSkipCoordinator.setBuffering(false);
                 mPauseImg.setImageDrawable(getResources().getDrawable(R.drawable.v_pause));
                 startProgress();
                 break;
@@ -1279,9 +1295,11 @@ public class VodController extends BaseController {
                     initLandscapePortraitBtnInfo();
                 }
             case VideoView.STATE_BUFFERED:
+                AdSkipCoordinator.setBuffering(false);
                 break;
             case VideoView.STATE_PREPARING:
             case VideoView.STATE_BUFFERING:
+                AdSkipCoordinator.setBuffering(true);
                 break;
             case VideoView.STATE_PLAYBACK_COMPLETED:
                 listener.playNext(true);
@@ -1571,6 +1589,7 @@ public class VodController extends BaseController {
             if (position > duration) position = duration;
             if (position < 0) position = 0;
             updateSeekUI(currentPosition, position, duration);
+            AdSkipCoordinator.noteUserSeek();
             mControlWrapper.seekTo(position);
         }
         return true;

@@ -58,6 +58,23 @@ public class HlsPlaylistRewriterTest {
     }
 
     @Test
+    public void testCueTagsAndSegmentOrderPreserved() {
+        String m3u8 = "#EXTM3U\n#EXT-X-ENDLIST\n"
+                + "#EXTINF:6.0,\npre.ts\n"
+                + "#EXT-X-CUE-OUT:6.0\n"
+                + "#EXTINF:6.0,\nad.ts\n"
+                + "#EXT-X-CUE-IN\n"
+                + "#EXTINF:6.0,\npost.ts\n";
+        HlsPlaylistRewriter.RewriteResult res = HlsPlaylistRewriter.rewrite(
+                m3u8, "https://vod.example.com/index.m3u8", "http://127.0.0.1:9978/buffer/9/");
+        assertEquals(3, res.segmentUrls.size());
+        assertTrue(res.content.contains("#EXT-X-CUE-OUT:6.0"));
+        assertTrue(res.content.contains("#EXT-X-CUE-IN"));
+        assertTrue(res.content.contains("http://127.0.0.1:9978/buffer/9/seg/0.ts"));
+        assertTrue(res.content.contains("http://127.0.0.1:9978/buffer/9/seg/2.ts"));
+    }
+
+    @Test
     public void testLivePlaylistUntouched() {
         String live = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4.0,\n100.ts\n";
         HlsPlaylistRewriter.RewriteResult res = HlsPlaylistRewriter.rewrite(

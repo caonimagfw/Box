@@ -77,10 +77,10 @@ import com.github.tvbox.osc.ui.dialog.SubtitleDialog;
 import com.github.tvbox.osc.util.AdBlocker;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.FileUtils;
+import com.github.tvbox.osc.util.AdSkipCoordinator;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HawkUtils;
 import com.github.tvbox.osc.util.LOG;
-import com.github.tvbox.osc.util.M3U8;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.parser.SuperParse;
 import com.github.tvbox.osc.util.PlayerHelper;
@@ -642,6 +642,10 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void errorWithRetry(String err, boolean finish) {
+        if ("视频播放出错".equals(err) && AdSkipCoordinator.shouldRestoreOriginal()) {
+            startPlayUrl(AdSkipCoordinator.originUrl(), AdSkipCoordinator.originHeaders());
+            return;
+        }
         if (!autoRetry()) {
             if (!isAdded()) return;
             requireActivity().runOnUiThread(new Runnable() {
@@ -682,120 +686,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
-        if (!Hawk.get(HawkConfig.VIDEO_PURIFY, true)) {
-            startPlayUrl(url, headers);
-            return;
-        }
-        if (!url.contains("://127.0.0.1/") && !url.contains(".m3u8")) {
-            startPlayUrl(url, headers);
-            return;
-        }
-        OkGo.getInstance().cancelTag("m3u8-1");
-        OkGo.getInstance().cancelTag("m3u8-2");
-        //remove ads in m3u8
-        HttpHeaders hheaders = new HttpHeaders();
-        if (headers != null) {
-            for (Map.Entry<String, String> s : headers.entrySet()) {
-                hheaders.put(s.getKey(), s.getValue());
-            }
-        }
-
-
-        OkGo.<String>get(url)
-                .tag("m3u8-1")
-                .headers(hheaders)
-                .execute(new AbsCallback<String>() {
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        String content = response.body();
-                        if (!content.startsWith("#EXTM3U")) {
-                            startPlayUrl(url, headers);
-                            return;
-                        }
-
-                        String[] lines = null;
-                        if (content.contains("\r\n"))
-                            lines = content.split("\r\n", 10);
-                        else
-                            lines = content.split("\n", 10);
-                        String forwardurl = "";
-                        boolean dealedFirst = false;
-                        for (String line : lines) {
-                            if (!"".equals(line) && line.charAt(0) != '#') {
-                                if (dealedFirst) {
-                                    //跳转行后还有内容，说明不需要跳转
-                                    forwardurl = "";
-                                    break;
-                                }
-                                if (line.endsWith(".m3u8") || line.contains(".m3u8?")) {
-                                    if (line.startsWith("http://") || line.startsWith("https://")) {
-                                        forwardurl = line;
-                                    } else if (line.charAt(0) == '/') {
-                                        int ifirst = url.indexOf('/', 9);//skip https://, http://
-                                        forwardurl = url.substring(0, ifirst) + line;
-                                    } else {
-                                        int ilast = url.lastIndexOf('/');
-                                        forwardurl = url.substring(0, ilast + 1) + line;
-                                    }
-                                }
-                                dealedFirst = true;
-                            }
-                        }
-                        if ("".equals(forwardurl)) {
-                            int ilast = url.lastIndexOf('/');
-
-                            RemoteServer.m3u8Content = M3U8.purify(url.substring(0, ilast + 1), content);
-                            if (RemoteServer.m3u8Content == null)
-                                startPlayUrl(url, headers);
-                            else {
-                                startPlayUrl("http://127.0.0.1:" + RemoteServer.serverPort + "/m3u8", headers);
-                                //Toast.makeText(getContext(), "已移除视频广告", Toast.LENGTH_SHORT).show();
-                            }
-                            return;
-                        }
-                        final String finalforwardurl = forwardurl;
-                        OkGo.<String>get(forwardurl)
-                                .tag("m3u8-2")
-                                .headers(hheaders)
-                                .execute(new AbsCallback<String>() {
-                                    @Override
-                                    public void onSuccess(Response<String> response) {
-                                        String content = response.body();
-                                        int ilast = finalforwardurl.lastIndexOf('/');
-                                        RemoteServer.m3u8Content = M3U8.purify(finalforwardurl.substring(0, ilast + 1), content);
-
-                                        if (RemoteServer.m3u8Content == null)
-                                            startPlayUrl(finalforwardurl, headers);
-                                        else {
-                                            startPlayUrl("http://127.0.0.1:" + RemoteServer.serverPort + "/m3u8", headers);
-                                            //Toast.makeText(getContext(), "已移除视频广告", Toast.LENGTH_SHORT).show();
-                                        }
-                                    }
-
-                                    @Override
-                                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                                        return response.body().string();
-                                    }
-
-                                    @Override
-                                    public void onError(Response<String> response) {
-                                        super.onError(response);
-                                        startPlayUrl(url, headers);
-                                    }
-                                });
-                    }
-
-                    @Override
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        return response.body().string();
-                    }
-
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        startPlayUrl(url, headers);
-                    }
-                });
+        startPlayUrl(url, headers);
     }
 
     void startPlayUrl(String url, HashMap<String, String> headers) {
@@ -844,14 +735,21 @@ public class PlayFragment extends BaseLazyFragment {
                         }
                         hideTip();
                         if (url.startsWith("data:application/dash+xml;base64,")) {
+                            AdSkipCoordinator.cancel();
                             PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg, 2);
                             App.getInstance().setDashData(url.split("base64,")[1]);
                             url = ControlManager.get().getAddress(true) + "dash/proxy.mpd";
                         } else if (url.contains(".mpd") || url.contains("type=mpd")) {
+                            AdSkipCoordinator.cancel();
                             PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg, 2);
                         } else {
                             PlayerHelper.updateCfg(mVideoView, mVodPlayerCfg);
                             int activePlayerType = mVodPlayerCfg.optInt("pl", Hawk.get(HawkConfig.PLAY_TYPE, 2));
+                            if (AdSkipCoordinator.isRestoring()) {
+                                AdSkipCoordinator.finishRestore();
+                            } else {
+                                AdSkipCoordinator.begin(url, headers, activePlayerType);
+                            }
                             url = BufferProxy.wrap(url, headers, activePlayerType);
                         }
                         mVideoView.setProgressKey(progressKey);
@@ -1178,6 +1076,7 @@ public class PlayFragment extends BaseLazyFragment {
         Thunder.stop(true); // 停止磁力下载
         Jianpian.finish();//停止p2p下载
         BufferProxy.release();
+        AdSkipCoordinator.cancel();
         App.getInstance().setDashData(null);
     }
     
@@ -1295,6 +1194,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
     public void play(boolean reset) {
     	if (mVodInfo == null) return;
+        AdSkipCoordinator.cancel();
         VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.getplayIndex());
         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodInfo.getplayIndex()));
         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH_NOTIFY, mVodInfo.name + "&&" + vs.name));
@@ -1725,6 +1625,7 @@ public class PlayFragment extends BaseLazyFragment {
     private WebView mSysWebView;
     private SysWebClient mSysWebClient;
     private final Map<String, Boolean> loadedUrls = new HashMap<>();
+    private int adHostRevision = -1;
     private LinkedList<String> loadFoundVideoUrls = new LinkedList<>();
     private HashMap<String, HashMap<String, String>> loadFoundVideoUrlsHeader = new HashMap<>();
     private final AtomicInteger loadFoundCount = new AtomicInteger(0);
@@ -2010,6 +1911,11 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             boolean ad;
+            int hostRev = AdBlocker.getRevision();
+            if (adHostRevision != hostRev) {
+                loadedUrls.clear();
+                adHostRevision = hostRev;
+            }
             if (!loadedUrls.containsKey(url)) {
                 ad = AdBlocker.isAd(url);
                 loadedUrls.put(url, ad);
@@ -2187,6 +2093,11 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             boolean ad;
+            int hostRev = AdBlocker.getRevision();
+            if (adHostRevision != hostRev) {
+                loadedUrls.clear();
+                adHostRevision = hostRev;
+            }
             if (!loadedUrls.containsKey(url)) {
                 ad = AdBlocker.isAd(url);
                 loadedUrls.put(url, ad);
