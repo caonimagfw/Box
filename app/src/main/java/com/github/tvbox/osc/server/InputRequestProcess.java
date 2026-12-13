@@ -42,7 +42,10 @@ public class InputRequestProcess implements RequestProcess {
                             break;
                         }
                         case "api": {
-                            mDataReceiver.onApiReceived(params.get("url").trim());
+                            String url = params.get("url");
+                            String name = params.get("name");
+                            if (url == null) break;
+                            mDataReceiver.onApiReceived(url.trim(), name == null ? "" : name.trim());
                             break;
                         }
                         case "live": {

@@ -50,6 +50,8 @@
 
     // Settings Menu Page //
     <string name="mn_config">Configuration Address</string>
+    <string name="mn_config_switch">Switch Config</string>
+    <string name="dia_config_switch">Select Config</string>
     <string name="mn_home">Source</string>
     <string name="mn_home_show">Show Source</string>
     <string name="mn_home_type">Type</string>

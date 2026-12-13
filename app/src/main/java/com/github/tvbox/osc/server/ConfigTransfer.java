@@ -33,6 +33,8 @@ public class ConfigTransfer {
 
     private static final Set<String> SOURCE_STRING_KEYS = new HashSet<>(Arrays.asList(
             HawkConfig.API_URL,
+            HawkConfig.API_ACTIVE_URL,
+            HawkConfig.API_DEPOT_SOURCE,
             HawkConfig.HOME_API,
             HawkConfig.LIVE_URL,
             HawkConfig.EPG_URL,
@@ -41,6 +43,8 @@ public class ConfigTransfer {
 
     private static final Set<String> SOURCE_LIST_KEYS = new HashSet<>(Arrays.asList(
             HawkConfig.API_HISTORY,
+            HawkConfig.API_DEPOT_LINES,
+            HawkConfig.API_DEPOT_PICKS,
             HawkConfig.LIVE_HISTORY,
             HawkConfig.EPG_HISTORY
     ));
@@ -81,6 +85,10 @@ public class ConfigTransfer {
         JsonObject sources = new JsonObject();
         sources.addProperty(HawkConfig.API_URL, Hawk.get(HawkConfig.API_URL, ""));
         sources.add(HawkConfig.API_HISTORY, toJsonArray(Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>())));
+        sources.addProperty(HawkConfig.API_ACTIVE_URL, Hawk.get(HawkConfig.API_ACTIVE_URL, ""));
+        sources.addProperty(HawkConfig.API_DEPOT_SOURCE, Hawk.get(HawkConfig.API_DEPOT_SOURCE, ""));
+        sources.add(HawkConfig.API_DEPOT_LINES, toJsonArray(Hawk.get(HawkConfig.API_DEPOT_LINES, new ArrayList<String>())));
+        sources.add(HawkConfig.API_DEPOT_PICKS, toJsonArray(Hawk.get(HawkConfig.API_DEPOT_PICKS, new ArrayList<String>())));
         sources.addProperty(HawkConfig.HOME_API, Hawk.get(HawkConfig.HOME_API, ""));
         sources.addProperty(HawkConfig.LIVE_URL, Hawk.get(HawkConfig.LIVE_URL, ""));
         sources.add(HawkConfig.LIVE_HISTORY, toJsonArray(Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>())));

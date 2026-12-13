@@ -21,17 +21,16 @@ import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
 import com.github.tvbox.osc.player.thirdparty.ReexPlayer;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
-import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.AboutDialog;
 import com.github.tvbox.osc.ui.dialog.ApiDialog;
-import com.github.tvbox.osc.ui.dialog.ApiHistoryDialog;
 import com.github.tvbox.osc.ui.dialog.BackupDialog;
 import com.github.tvbox.osc.ui.dialog.HomeIconDialog;
 import com.github.tvbox.osc.ui.dialog.MediaSettingDialog;
 import com.github.tvbox.osc.ui.dialog.ResetDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
+import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
@@ -64,6 +63,8 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvDebugOpen;
     private TextView tvApi;
+    private TextView tvConfigSwitch;
+    private View llConfigSwitch;
     // Home Section
     private TextView tvHomeApi;
     private TextView tvHomeDefaultShow;
@@ -108,7 +109,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvDebugOpen = findViewById(R.id.tvDebugOpen);
         tvDebugOpen.setText(Hawk.get(HawkConfig.DEBUG_OPEN, false) ? "开启" : "关闭");
         tvApi = findViewById(R.id.tvApi);
-        tvApi.setText(Hawk.get(HawkConfig.API_URL, ""));
+        tvApi.setText(ConfigStore.displayOf(Hawk.get(HawkConfig.API_URL, "")));
+        llConfigSwitch = findViewById(R.id.llConfigSwitch);
+        tvConfigSwitch = findViewById(R.id.tvConfigSwitch);
+        refreshConfigSwitch();
         // Home Section
         tvHomeApi = findViewById(R.id.tvHomeApi);
         tvHomeApi.setText(ApiConfig.get().getHomeSourceBean().getName());
@@ -169,7 +173,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     @Override
                     public void onchange(String api) {
                         Hawk.put(HawkConfig.API_URL, api);
-                        tvApi.setText(api);
+                        tvApi.setText(ConfigStore.displayOf(api));
                     }
                 });
                 dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
@@ -177,39 +181,21 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     public void onDismiss(DialogInterface dialog) {
                         ((BaseActivity) mActivity).hideSystemUI(true);
                         EventBus.getDefault().unregister(dialog);
+                        refreshConfigSwitch();
                     }
                 });
                 dialog.show();
             }
         });
-        findViewById(R.id.llApiHistory).setOnClickListener(new View.OnClickListener() {
+        View.OnClickListener openSwitch = new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-                if (history.isEmpty())
-                    return;
-                String current = Hawk.get(HawkConfig.API_URL, "");
-                int idx = 0;
-                if (history.contains(current))
-                    idx = history.indexOf(current);
-                ApiHistoryDialog dialog = new ApiHistoryDialog(getContext());
-                dialog.setTip(getString(R.string.dia_history_list));
-                dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
-                    @Override
-                    public void click(String api) {
-                        Hawk.put(HawkConfig.API_URL, api);
-                        tvApi.setText(api);
-                        dialog.dismiss();
-                    }
-
-                    @Override
-                    public void del(String value, ArrayList<String> data) {
-                        Hawk.put(HawkConfig.API_HISTORY, data);
-                    }
-                }, history, idx);
-                dialog.show();
+                FastClickCheckUtil.check(v);
+                openConfigSwitch();
             }
-        });
+        };
+        findViewById(R.id.llApiHistory).setOnClickListener(openSwitch);
+        llConfigSwitch.setOnClickListener(openSwitch);
         // 1. HOME Configuration ---------------------------------------------------------------- //
         // Select Home Source ------------------------------------
         findViewById(R.id.llHomeApi).setOnClickListener(new View.OnClickListener() {
@@ -864,6 +850,98 @@ public class ModelSettingFragment extends BaseLazyFragment {
         };
 
     }
+
+    private void refreshConfigSwitch() {
+        ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+        ArrayList<ConfigStore.Entry> depots = ConfigStore.currentDepots();
+        boolean show = !history.isEmpty() || depots.size() >= 2;
+        if (llConfigSwitch != null) {
+            llConfigSwitch.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+        if (!show || tvConfigSwitch == null) return;
+        String api = Hawk.get(HawkConfig.API_URL, "");
+        String label = ConfigStore.displayOf(api);
+        if (depots.size() >= 2) {
+            String picked = ConfigStore.findPick(api);
+            if (picked.length() == 0) picked = depots.get(0).url;
+            for (ConfigStore.Entry depot : depots) {
+                if (picked.equals(depot.url)) {
+                    label = label + " · " + depot.display();
+                    break;
+                }
+            }
+        }
+        tvConfigSwitch.setText(label);
+    }
+
+    private void openConfigSwitch() {
+        ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+        ArrayList<ConfigStore.Entry> depots = ConfigStore.currentDepots();
+        String current = Hawk.get(HawkConfig.API_URL, "");
+        String picked = ConfigStore.findPick(current);
+        ArrayList<ConfigChoice> items = new ArrayList<>();
+        int select = 0;
+        for (String raw : history) {
+            ConfigStore.Entry entry = ConfigStore.parse(raw);
+            boolean on = entry.url.equals(current);
+            if (on) select = items.size();
+            items.add(new ConfigChoice(entry.display(), entry.url, false, on));
+        }
+        if (depots.size() >= 2) {
+            for (ConfigStore.Entry depot : depots) {
+                items.add(new ConfigChoice(depot.display(), depot.url, true, depot.url.equals(picked)));
+            }
+        }
+        if (items.isEmpty()) return;
+        final SelectDialog<ConfigChoice> dialog = new SelectDialog<>(mActivity);
+        dialog.setItemCheckDisplay(false);
+        dialog.setTip(getString(R.string.dia_config_switch));
+        dialog.setAdapter(null, new SelectDialogAdapter.SelectDialogInterface<ConfigChoice>() {
+            @Override
+            public void click(ConfigChoice value, int pos) {
+                if (value.depot) {
+                    ConfigStore.remember(Hawk.get(HawkConfig.API_URL, ""), value.url);
+                } else {
+                    Hawk.put(HawkConfig.API_URL, value.url);
+                    tvApi.setText(ConfigStore.displayOf(value.url));
+                }
+                refreshConfigSwitch();
+                dialog.dismiss();
+            }
+
+            @Override
+            public String getDisplay(ConfigChoice val) {
+                return (val.checked ? "√ " : "") + val.label;
+            }
+        }, CHOICE_DIFF, items, select);
+        dialog.show();
+    }
+
+    private static final class ConfigChoice {
+        final String label;
+        final String url;
+        final boolean depot;
+        final boolean checked;
+
+        ConfigChoice(String label, String url, boolean depot, boolean checked) {
+            this.label = label;
+            this.url = url;
+            this.depot = depot;
+            this.checked = checked;
+        }
+    }
+
+    private static final DiffUtil.ItemCallback<ConfigChoice> CHOICE_DIFF = new DiffUtil.ItemCallback<ConfigChoice>() {
+        @Override
+        public boolean areItemsTheSame(@NonNull @NotNull ConfigChoice oldItem, @NonNull @NotNull ConfigChoice newItem) {
+            return oldItem.depot == newItem.depot && oldItem.url.equals(newItem.url);
+        }
+
+        @Override
+        public boolean areContentsTheSame(@NonNull @NotNull ConfigChoice oldItem, @NonNull @NotNull ConfigChoice newItem) {
+            return oldItem.checked == newItem.checked && oldItem.label.equals(newItem.label);
+        }
+    };
 
     @Override
     public void onDestroyView() {

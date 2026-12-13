@@ -16,6 +16,7 @@ import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.tv.QRCodeGen;
+import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.hjq.permissions.OnPermissionCallback;
@@ -40,6 +41,7 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
 public class ApiDialog extends BaseDialog {
     private final ImageView ivQRCode;
     private final TextView tvAddress;
+    private final EditText inputName;
     private final EditText inputApi;
     private final EditText inputLive;
     private final EditText inputEPG;
@@ -48,7 +50,13 @@ public class ApiDialog extends BaseDialog {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_API_URL_CHANGE) {
-            inputApi.setText((String) event.obj);
+            if (event.obj instanceof String[]) {
+                String[] pair = (String[]) event.obj;
+                inputName.setText(pair.length > 0 && pair[0] != null ? pair[0] : "");
+                inputApi.setText(pair.length > 1 && pair[1] != null ? pair[1] : "");
+            } else if (event.obj instanceof String) {
+                inputApi.setText((String) event.obj);
+            }
         }
         if (event.type == RefreshEvent.TYPE_LIVE_URL_CHANGE) {
             inputLive.setText((String) event.obj);
@@ -67,8 +75,11 @@ public class ApiDialog extends BaseDialog {
         setCanceledOnTouchOutside(true);
         ivQRCode = findViewById(R.id.ivQRCode);
         tvAddress = findViewById(R.id.tvAddress);
+        inputName = findViewById(R.id.inputName);
         inputApi = findViewById(R.id.input);
-        inputApi.setText(Hawk.get(HawkConfig.API_URL, ""));
+        String currentUrl = Hawk.get(HawkConfig.API_URL, "");
+        inputApi.setText(currentUrl);
+        inputName.setText(storedName(currentUrl));
 
         // takagen99: Add Live & EPG Address
         inputLive = findViewById(R.id.input_live);
@@ -92,12 +103,7 @@ public class ApiDialog extends BaseDialog {
                     newApi = newApi.replace("./", "clan://localhost/");
                 }
                 if (!newApi.isEmpty()) {
-                    ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-                    if (!history.contains(newApi))
-                        history.add(0, newApi);
-                    if (history.size() > 20)
-                        history.remove(20);
-                    Hawk.put(HawkConfig.API_HISTORY, history);
+                    ConfigStore.save(inputName.getText().toString().trim(), newApi);
                     listener.onchange(newApi);
                     dismiss();
                 }
@@ -132,16 +138,16 @@ public class ApiDialog extends BaseDialog {
                 if (history.isEmpty())
                     return;
                 String current = Hawk.get(HawkConfig.API_URL, "");
-                int idx = 0;
-                if (history.contains(current))
-                    idx = history.indexOf(current);
+                int idx = historyIndex(history, current);
                 ApiHistoryDialog dialog = new ApiHistoryDialog(getContext());
                 dialog.setTip(HomeActivity.getRes().getString(R.string.dia_history_list));
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String value) {
-                        inputApi.setText(value);
-                        listener.onchange(value);
+                        ConfigStore.Entry entry = ConfigStore.parse(value);
+                        inputName.setText(entry.name);
+                        inputApi.setText(entry.url);
+                        listener.onchange(entry.url);
                         dialog.dismiss();
                     }
 
@@ -239,6 +245,22 @@ public class ApiDialog extends BaseDialog {
             }
         });
         refreshQRCode();
+    }
+
+    private static String storedName(String url) {
+        ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+        for (String raw : history) {
+            ConfigStore.Entry entry = ConfigStore.parse(raw);
+            if (url != null && url.equals(entry.url)) return entry.name;
+        }
+        return "";
+    }
+
+    private static int historyIndex(ArrayList<String> history, String url) {
+        for (int i = 0; i < history.size(); i++) {
+            if (url != null && url.equals(ConfigStore.parse(history.get(i)).url)) return i;
+        }
+        return 0;
     }
 
     private void refreshQRCode() {

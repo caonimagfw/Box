@@ -19,6 +19,7 @@ import com.github.tvbox.osc.ui.adapter.SettingMenuAdapter;
 import com.github.tvbox.osc.ui.adapter.SettingPageAdapter;
 import com.github.tvbox.osc.ui.fragment.ModelSettingFragment;
 import com.github.tvbox.osc.util.AppManager;
+import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.orhanobut.hawk.Hawk;
 import com.owen.tvrecyclerview.widget.TvRecyclerView;
@@ -44,6 +45,7 @@ public class SettingActivity extends BaseActivity {
     private Handler mHandler = new Handler();
     private String homeSourceKey;
     private String currentApi;
+    private String currentLoad;
     private String currentLive;
     private int homeRec;
     private int dnsOpt;
@@ -108,6 +110,8 @@ public class SettingActivity extends BaseActivity {
 
     private void initData() {
         currentApi = Hawk.get(HawkConfig.API_URL, "");
+        currentLoad = Hawk.get(HawkConfig.API_ACTIVE_URL, "");
+        if (currentLoad == null || currentLoad.length() == 0) currentLoad = currentApi;
         currentLive = Hawk.get(HawkConfig.LIVE_URL, "");
         homeSourceKey = ApiConfig.get().getHomeSourceBean().getKey();
         homeRec = Hawk.get(HawkConfig.HOME_REC, 0);
@@ -179,12 +183,17 @@ public class SettingActivity extends BaseActivity {
 
     @Override
     public void onBackPressed() {
+        String nextApi = Hawk.get(HawkConfig.API_URL, "");
+        String nextLoad = ConfigStore.nextLoadUrl();
+        boolean apiSame = currentApi.equals(nextApi);
+        boolean loadSame = currentLoad.equals(nextLoad);
+        boolean liveSame = currentLive.equals(Hawk.get(HawkConfig.LIVE_URL, ""));
         if ((homeSourceKey != null && !homeSourceKey.equals(Hawk.get(HawkConfig.HOME_API, ""))) ||
-                !currentApi.equals(Hawk.get(HawkConfig.API_URL, "")) || !currentLive.equals(Hawk.get(HawkConfig.LIVE_URL, "")) ||
+                !apiSame || !loadSame || !liveSame ||
                 homeRec != Hawk.get(HawkConfig.HOME_REC, 0) ||
                 dnsOpt != Hawk.get(HawkConfig.DOH_URL, 0)) {
             AppManager.getInstance().finishAllActivity();
-            if (currentApi.equals(Hawk.get(HawkConfig.API_URL, "")) & (currentLive.equals(Hawk.get(HawkConfig.LIVE_URL, "")))) {
+            if (apiSame && loadSame && liveSame) {
                 Bundle bundle = new Bundle();
                 bundle.putBoolean("useCache", true);
                 jumpActivity(HomeActivity.class, bundle);
