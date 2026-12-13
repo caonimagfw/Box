@@ -135,6 +135,11 @@
     <string name="act_search_del">删除</string>
     <string name="act_search_rem">远程搜索</string>
     <string name="act_search_trend">热门搜索</string>
+    <string name="act_search_guess">猜你想搜</string>
+    <string name="act_search_source">指定搜索源</string>
+    <string name="act_search_board_tv">电视榜</string>
+    <string name="act_search_board_movie">电影榜</string>
+    <string name="act_search_board_variety">综艺榜</string>
     <string name="act_search_txt">请输入要搜索的内容</string>
     <string name="act_settings">设置</string>
     <string name="act_home">首页</string>

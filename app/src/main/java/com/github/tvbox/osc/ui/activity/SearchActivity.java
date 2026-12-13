@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Rect;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -17,6 +16,7 @@ import android.view.WindowManager;
 import android.view.animation.BounceInterpolator; //添加放大效果
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
@@ -42,7 +42,7 @@ import com.github.tvbox.osc.event.InputMsgEvent;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.event.ServerEvent;
 import com.github.tvbox.osc.server.ControlManager;
-import com.github.tvbox.osc.ui.adapter.PinyinAdapter;
+import com.github.tvbox.osc.ui.adapter.SearchHotAdapter;
 import com.github.tvbox.osc.ui.adapter.SearchAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
 import com.github.tvbox.osc.ui.dialog.RemoteDialog;
@@ -76,10 +76,10 @@ import org.greenrobot.eventbus.ThreadMode;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
@@ -90,7 +90,16 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
  * @description:
  */
 public class SearchActivity extends BaseActivity {
-    private LinearLayout llLayout;
+    private static final String HOT_BOARD_TAG = "hot_board";
+    private static final String TENCENT_HOT_URL = "https://pbaccess.video.qq.com/trpc.tencentvideohotlistdata.hotlistdata.DoSearchHotListHttp/getSearchHotListHttp";
+    private static final String TENCENT_HOT_REFERER = "https://v.qq.com/ranks/pages/index.html?t=hotsearch";
+    private static final String DOUBAN_REFERER = "https://m.douban.com/movie/";
+    private static final String DOUBAN_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1";
+    private static final int HOT_WORD_LIMIT = 12;
+    private static final ArrayList<SearchHotAdapter.Item> boardCache = new ArrayList<>();
+
+    private FrameLayout llLayout;
+    private LinearLayout historyRoot;
     private TvRecyclerView mGridView;
     private TvRecyclerView mGridViewWord;
     private SourceViewModel sourceViewModel;
@@ -101,7 +110,7 @@ public class SearchActivity extends BaseActivity {
     private TextView tvAddress;
     private ImageView ivQRCode;
     private SearchAdapter searchAdapter;
-    private PinyinAdapter wordAdapter;
+    private SearchHotAdapter wordAdapter;
     private String searchTitle = "";
     private ImageView tvSearchCheckbox;
     private TextView filterBtn;
@@ -117,7 +126,6 @@ public class SearchActivity extends BaseActivity {
     public String keyword;
 
     private TextView tHotSearchText;
-    private static ArrayList<String> hots = new ArrayList<>();
     private HashMap<String, String> mCheckSources = null;
     private SearchCheckboxDialog mSearchCheckboxDialog = null;
 
@@ -194,6 +202,7 @@ public class SearchActivity extends BaseActivity {
     private void initView() {
         EventBus.getDefault().register(this);
         llLayout = findViewById(R.id.llLayout);
+        historyRoot = findViewById(R.id.historyRoot);
         llWord = findViewById(R.id.llWord);
         etSearch = findViewById(R.id.etSearch);
         tvSearch = findViewById(R.id.tvSearch);
@@ -209,16 +218,19 @@ public class SearchActivity extends BaseActivity {
         mGridView = findViewById(R.id.mGridView);
         keyboard = findViewById(R.id.keyBoardRoot);
         mGridViewWord = findViewById(R.id.mGridViewWord);
-        mGridViewWord.setHasFixedSize(true);
-        mGridViewWord.setLayoutManager(new V7LinearLayoutManager(this.mContext, 1, false));
-        wordAdapter = new PinyinAdapter();
+        mGridViewWord.setLayoutManager(new V7GridLayoutManager(this.mContext, 2));
+        wordAdapter = new SearchHotAdapter();
         mGridViewWord.setAdapter(wordAdapter);
 
 
         wordAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
-                keyword = wordAdapter.getItem(position);
+                SearchHotAdapter.Item item = wordAdapter.getItem(position);
+                if (item == null || item.getItemType() != SearchHotAdapter.Item.WORD) {
+                    return;
+                }
+                keyword = item.getText();
                 String[] split = keyword.split("\uFEFF");
                 keyword = split[split.length - 1];
                 etSearch.setText(keyword);
@@ -241,7 +253,7 @@ public class SearchActivity extends BaseActivity {
 
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.15f).scaleY(1.15f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                itemView.animate().scaleX(1.06f).scaleY(1.06f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
             }
 
             @Override
@@ -249,13 +261,13 @@ public class SearchActivity extends BaseActivity {
 
             }
         });
-        mGridView.setHasFixedSize(true);
+        mGridView.setHasFixedSize(false);
         // lite
         if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) == 0)
             mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 1, false));
             // with preview
         else
-            mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 4));
+            mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 3));
         searchAdapter = new SearchAdapter();
         mGridView.setAdapter(searchAdapter);
         searchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
@@ -303,9 +315,10 @@ public class SearchActivity extends BaseActivity {
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
                 etSearch.setText("");
-                wordAdapter.setNewData(hots);
-                mGridViewWord.smoothScrollToPosition(0);
-                tHotSearchText.setText("热门搜索");
+                showSearchIdle();
+                if (wordAdapter.getItemCount() > 0) {
+                    mGridViewWord.smoothScrollToPosition(0);
+                }
                 cancel();
             }
         });
@@ -321,10 +334,7 @@ public class SearchActivity extends BaseActivity {
                 keyword = s.toString().trim();
                 if (TextUtils.isEmpty(keyword)) {
                     cancel();
-                    tv_history.setVisibility(View.VISIBLE);
-                    searchTips.setVisibility(View.VISIBLE);
-                    llWord.setVisibility(View.VISIBLE);
-                    mGridView.setVisibility(View.GONE);
+                    showSearchIdle();
                 }
             }
         });
@@ -398,9 +408,10 @@ public class SearchActivity extends BaseActivity {
                         loadRec(text);
                     }
                     if (text.length() == 0) {
-                        wordAdapter.setNewData(hots);
-                        mGridViewWord.smoothScrollToPosition(0);
-                        tHotSearchText.setText("热门搜索");
+                        showSearchIdle();
+                        if (wordAdapter.getItemCount() > 0) {
+                            mGridViewWord.smoothScrollToPosition(0);
+                        }
                     }
                 } else if (pos == 0) {
                     RemoteDialog remoteDialog = new RemoteDialog(mContext);
@@ -567,6 +578,7 @@ public class SearchActivity extends BaseActivity {
      * 拼音联想
      */
     private void loadRec(String key) {
+        final String requestKey = key;
         OkGo.get("https://tv.aiseet.atianqi.com/i-tvbin/qtv_video/search/get_search_smart_box")
                 .params("format", "json")
                 .params("page_num", 0)
@@ -575,8 +587,11 @@ public class SearchActivity extends BaseActivity {
                 .execute(new AbsCallback() {
                     @Override
                     public void onSuccess(Response response) {
+                        if (!isAlive() || !requestKey.equals(keyword)) {
+                            return;
+                        }
                         try {
-                            ArrayList hots = new ArrayList<>();
+                            ArrayList<String> suggestions = new ArrayList<>();
                             String result = (String) response.body();
                             Gson gson = new Gson();
                             JsonElement json = gson.fromJson(result, JsonElement.class);
@@ -591,11 +606,9 @@ public class SearchActivity extends BaseActivity {
                                 String keywordTxt = groupData.getAsJsonObject("dtReportInfo")
                                         .getAsJsonObject("reportData")
                                         .get("keyword_txt").getAsString();
-                                hots.add(keywordTxt.trim());
+                                suggestions.add(keywordTxt.trim());
                             }
-                            tHotSearchText.setText("猜你想搜");
-                            wordAdapter.setNewData(hots);
-                            mGridViewWord.smoothScrollToPosition(0);
+                            showSuggestions(suggestions);
                         } catch (Throwable th) {
                             th.printStackTrace();
                         }
@@ -627,45 +640,244 @@ public class SearchActivity extends BaseActivity {
                 search(title);
             }
         }
-        // 加载热词
-        if (hots.size() != 0) {
-            wordAdapter.setNewData(hots);
+        if (!boardCache.isEmpty()) {
+            showBoards();
             return;
         }
-        OkGo.<String>get("https://node.video.qq.com/x/api/hot_search")
-                .params("channdlId", "0")
-                .params("_", System.currentTimeMillis())
+        loadHotBoards();
+    }
+
+    private void showSearchIdle() {
+        historyRoot.setVisibility(View.VISIBLE);
+        tv_history.setVisibility(View.VISIBLE);
+        searchTips.setVisibility(View.VISIBLE);
+        llWord.setVisibility(View.VISIBLE);
+        mGridView.setVisibility(View.GONE);
+        showBoards();
+    }
+
+    private void showBoards() {
+        tHotSearchText.setVisibility(View.GONE);
+        wordAdapter.setNewData(new ArrayList<>(boardCache));
+    }
+
+    private void showSuggestions(List<String> words) {
+        tHotSearchText.setVisibility(View.VISIBLE);
+        tHotSearchText.setText(R.string.act_search_guess);
+        List<SearchHotAdapter.Item> items = new ArrayList<>();
+        for (String word : words) {
+            if (TextUtils.isEmpty(word)) {
+                continue;
+            }
+            items.add(SearchHotAdapter.word(word.trim()));
+        }
+        wordAdapter.setNewData(items);
+        if (!items.isEmpty()) {
+            mGridViewWord.smoothScrollToPosition(0);
+        }
+    }
+
+    private boolean isAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    private void loadHotBoards() {
+        OkGo.<String>get(TENCENT_HOT_URL)
+                .tag(HOT_BOARD_TAG)
+                .headers("Referer", TENCENT_HOT_REFERER)
+                .params("ChannelID", "")
+                .params("PageNum", "0")
+                .params("PageSize", String.valueOf(HOT_WORD_LIMIT))
+                .params("SceneID", "2")
                 .execute(new AbsCallback<String>() {
                     @Override
                     public void onSuccess(Response<String> response) {
-                        try {
-                            JsonObject mapResult = JsonParser.parseString(response.body())
-                                    .getAsJsonObject()
-                                    .get("data").getAsJsonObject()
-                                    .get("mapResult").getAsJsonObject();
-                            List<String> emoji;
-                            if(Build.VERSION.SDK_INT <= Build.VERSION_CODES.N)
-                                emoji = Arrays.asList(" ❶ "," ❷ "," ❸ "," ❹ "," ❺ "," ❻ "," ❼ "," ❽ "," ❾ "," ❿ "," ⑪ "," ⑫ "," ⑬ "," ⑭ "," ⑮ "," ⑯ "," ⑰ "," ⑱ "," ⑲ "," ⑳ ");
-                             else
-                                emoji = Arrays.asList("\uD83E\uDD47","\uD83E\uDD48","\uD83E\uDD49"," ❹ "," ❺ "," ❻ "," ❼ "," ❽ "," ❾ "," ❿ "," ⑪ "," ⑫ "," ⑬ "," ⑭ "," ⑮ "," ⑯ "," ⑰ "," ⑱ "," ⑲ "," ⑳ ");
-                            JsonArray itemList = mapResult.get("0").getAsJsonObject()
-                                    .get("listInfo").getAsJsonArray();
-                            for (int i = 0; i < 10; i++) {
-                                JsonObject obj = itemList.get(i).getAsJsonObject();
-                                String hotKey = obj.get("title").getAsString().trim().replaceAll("<|>|《|》|-", "").split(" ")[0];
-                                hots.add(emoji.get(i) + "\uFEFF" + hotKey);
-                            }
-                            wordAdapter.setNewData(hots);
-                        } catch (Throwable th) {
-                            th.printStackTrace();
+                        if (!isAlive()) {
+                            return;
+                        }
+                        List<SearchHotAdapter.Item> items = boardsFromChannels(parseTencentBoards(response.body()));
+                        if (hasWord(items)) {
+                            publishBoards(items);
+                        } else {
+                            loadDoubanBoards();
+                        }
+                    }
+
+                    @Override
+                    public void onError(Response<String> response) {
+                        if (isAlive()) {
+                            loadDoubanBoards();
                         }
                     }
 
                     @Override
                     public String convertResponse(okhttp3.Response response) throws Throwable {
+                        if (response.body() == null) {
+                            throw new IllegalStateException("empty hot board");
+                        }
                         return response.body().string();
                     }
                 });
+    }
+
+    private Map<String, List<String>> parseTencentBoards(String body) {
+        Map<String, List<String>> byChannel = new HashMap<>();
+        try {
+            JsonObject data = JsonParser.parseString(body).getAsJsonObject().getAsJsonObject("data");
+            if (data == null || !data.has("ErrCode") || data.get("ErrCode").getAsInt() != 0) {
+                return byChannel;
+            }
+            JsonArray results = data.getAsJsonArray("Results");
+            if (results == null) {
+                return byChannel;
+            }
+            for (JsonElement element : results) {
+                JsonObject channel = element.getAsJsonObject();
+                if (!channel.has("ChannelID") || !channel.has("Result") || channel.get("Result").isJsonNull()) {
+                    continue;
+                }
+                JsonObject result = channel.getAsJsonObject("Result");
+                if (!result.has("ListInfo") || result.get("ListInfo").isJsonNull()) {
+                    continue;
+                }
+                List<String> words = new ArrayList<>();
+                for (JsonElement wordElement : result.getAsJsonArray("ListInfo")) {
+                    JsonObject word = wordElement.getAsJsonObject();
+                    if (!word.has("Query") || word.get("Query").isJsonNull()) {
+                        continue;
+                    }
+                    String query = word.get("Query").getAsString().trim();
+                    if (!query.isEmpty() && words.size() < HOT_WORD_LIMIT) {
+                        words.add(query);
+                    }
+                }
+                if (!words.isEmpty()) {
+                    byChannel.put(channel.get("ChannelID").getAsString(), words);
+                }
+            }
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+        return byChannel;
+    }
+
+    private List<SearchHotAdapter.Item> boardsFromChannels(Map<String, List<String>> byChannel) {
+        List<SearchHotAdapter.Item> items = new ArrayList<>();
+        appendSection(items, getString(R.string.act_search_trend), false, byChannel.get("0"));
+        appendSection(items, getString(R.string.act_search_board_tv), true, byChannel.get("2"));
+        appendSection(items, getString(R.string.act_search_board_movie), true, byChannel.get("1"));
+        appendSection(items, getString(R.string.act_search_board_variety), true, byChannel.get("10"));
+        return items;
+    }
+
+    private void appendSection(List<SearchHotAdapter.Item> items, String title, boolean accent, List<String> words) {
+        if (words == null || words.isEmpty()) {
+            return;
+        }
+        items.add(SearchHotAdapter.header(title, accent));
+        for (String word : words) {
+            if (!TextUtils.isEmpty(word)) {
+                items.add(SearchHotAdapter.word(word));
+            }
+        }
+    }
+
+    private boolean hasWord(List<SearchHotAdapter.Item> items) {
+        for (SearchHotAdapter.Item item : items) {
+            if (item.getItemType() == SearchHotAdapter.Item.WORD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void publishBoards(List<SearchHotAdapter.Item> items) {
+        if (!isAlive() || !hasWord(items)) {
+            return;
+        }
+        boardCache.clear();
+        boardCache.addAll(items);
+        if (TextUtils.isEmpty(keyword)) {
+            showBoards();
+        }
+    }
+
+    private void loadDoubanBoards() {
+        final String[] titles = new String[]{
+                getString(R.string.act_search_board_tv),
+                getString(R.string.act_search_board_movie),
+                getString(R.string.act_search_board_variety)
+        };
+        final String[] keys = new String[]{"tv_hot", "movie_hot_gaia", "tv_variety_show"};
+        final List<List<String>> words = new ArrayList<>();
+        for (int i = 0; i < keys.length; i++) {
+            words.add(new ArrayList<String>());
+        }
+        final AtomicInteger pending = new AtomicInteger(keys.length);
+        for (int i = 0; i < keys.length; i++) {
+            final int index = i;
+            OkGo.<String>get("https://m.douban.com/rexxar/api/v2/subject_collection/" + keys[i] + "/items")
+                    .tag(HOT_BOARD_TAG)
+                    .headers("Referer", DOUBAN_REFERER)
+                    .headers("User-Agent", DOUBAN_UA)
+                    .params("start", "0")
+                    .params("count", String.valueOf(HOT_WORD_LIMIT))
+                    .params("for_mobile", "1")
+                    .execute(new AbsCallback<String>() {
+                        @Override
+                        public void onSuccess(Response<String> response) {
+                            words.get(index).addAll(parseDoubanTitles(response.body()));
+                            finishDouban(titles, words, pending);
+                        }
+
+                        @Override
+                        public void onError(Response<String> response) {
+                            finishDouban(titles, words, pending);
+                        }
+
+                        @Override
+                        public String convertResponse(okhttp3.Response response) throws Throwable {
+                            if (response.body() == null) {
+                                throw new IllegalStateException("empty douban board");
+                            }
+                            return response.body().string();
+                        }
+                    });
+        }
+    }
+
+    private void finishDouban(String[] titles, List<List<String>> words, AtomicInteger pending) {
+        if (pending.decrementAndGet() != 0 || !isAlive()) {
+            return;
+        }
+        List<SearchHotAdapter.Item> items = new ArrayList<>();
+        for (int i = 0; i < titles.length; i++) {
+            appendSection(items, titles[i], true, words.get(i));
+        }
+        publishBoards(items);
+    }
+
+    private List<String> parseDoubanTitles(String body) {
+        List<String> titles = new ArrayList<>();
+        try {
+            JsonArray items = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("subject_collection_items");
+            if (items == null) {
+                return titles;
+            }
+            for (JsonElement element : items) {
+                JsonObject item = element.getAsJsonObject();
+                if (!item.has("title") || item.get("title").isJsonNull()) {
+                    continue;
+                }
+                String title = item.get("title").getAsString().trim();
+                if (!title.isEmpty() && titles.size() < HOT_WORD_LIMIT) {
+                    titles.add(title);
+                }
+            }
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+        return titles;
     }
 
     private void refreshQRCode() {
@@ -785,6 +997,7 @@ public class SearchActivity extends BaseActivity {
             } else {
                 showSuccess();
                 searchAdapter.setNewData(data);
+                historyRoot.setVisibility(View.GONE);
                 tv_history.setVisibility(View.GONE);
                 searchTips.setVisibility(View.GONE);
                 llWord.setVisibility(View.GONE);
@@ -805,10 +1018,15 @@ public class SearchActivity extends BaseActivity {
         OkGo.getInstance().cancelTag("search");
     }
 
+    private void cancelHotBoards() {
+        OkGo.getInstance().cancelTag(HOT_BOARD_TAG);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
         cancel();
+        cancelHotBoards();
         try {
             if (sourceViewModel != null) {
                 sourceViewModel.shutdownNow();

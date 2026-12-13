@@ -136,6 +136,11 @@
     <string name="act_search_del">Backspace</string>
     <string name="act_search_rem">Remote</string>
     <string name="act_search_trend">Trending</string>
+    <string name="act_search_guess">Suggestions</string>
+    <string name="act_search_source">Choose Source</string>
+    <string name="act_search_board_tv">TV</string>
+    <string name="act_search_board_movie">Movies</string>
+    <string name="act_search_board_variety">Variety</string>
     <string name="act_search_txt">Enter Search Title</string>
     <string name="act_settings">Settings</string>
     <string name="act_home">Home</string>

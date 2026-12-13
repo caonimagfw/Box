@@ -81,10 +81,10 @@
                 android:clipChildren="false"
                 android:clipToPadding="false"
                 android:visibility="invisible"
-                android:padding="@dimen/vs_40"
-                app:tv_horizontalSpacingWithMargins="@dimen/vs_30"
+                android:padding="@dimen/vs_15"
+                app:tv_horizontalSpacingWithMargins="@dimen/vs_12"
                 app:tv_selectedItemIsCentered="true"
-                app:tv_verticalSpacingWithMargins="@dimen/vs_30" />
+                app:tv_verticalSpacingWithMargins="@dimen/vs_15" />
 
             <com.owen.tvrecyclerview.widget.TvRecyclerView
                 android:id="@+id/mGridViewFilter"
@@ -93,11 +93,10 @@
                 android:clipChildren="false"
                 android:clipToPadding="false"
                 android:visibility="invisible"
-                android:paddingTop="@dimen/vs_40"
-                android:paddingLeft="@dimen/vs_50"
-                app:tv_horizontalSpacingWithMargins="@dimen/vs_5"
+                android:padding="@dimen/vs_15"
+                app:tv_horizontalSpacingWithMargins="@dimen/vs_12"
                 app:tv_selectedItemIsCentered="true"
-                app:tv_verticalSpacingWithMargins="@dimen/vs_55" />
+                app:tv_verticalSpacingWithMargins="@dimen/vs_15" />
         </LinearLayout>
 
     </LinearLayout>
