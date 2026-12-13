@@ -13,6 +13,10 @@ public class HawkConfig {
     // URL Configurations
     public static final String API_URL = "api_url";
     public static final String API_HISTORY = "api_history";
+    public static final String API_ACTIVE_URL = "api_active_url";
+    public static final String API_DEPOT_SOURCE = "api_depot_source";
+    public static final String API_DEPOT_LINES = "api_depot_lines";
+    public static final String API_DEPOT_PICKS = "api_depot_picks";
     public static final String LIVE_URL = "live_url";
     public static final String LIVE_HISTORY = "live_history";
     public static final String EPG_URL = "epg_url";

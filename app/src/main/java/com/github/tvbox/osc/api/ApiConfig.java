@@ -13,6 +13,7 @@ import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.python.IPyLoader;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.base.App;
+import com.github.tvbox.osc.bean.Depot;
 import com.github.tvbox.osc.bean.IJKCode;
 import com.github.tvbox.osc.bean.LiveChannelGroup;
 import com.github.tvbox.osc.bean.LiveChannelItem;
@@ -22,6 +23,7 @@ import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.activity.HomeActivity;
 import com.github.tvbox.osc.util.AES;
 import com.github.tvbox.osc.util.AdBlocker;
+import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.M3U8;
@@ -47,6 +49,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -137,44 +140,43 @@ public class ApiConfig {
         return "".getBytes();
     }
 
+    public String getActiveUrl() {
+        String active = Hawk.get(HawkConfig.API_ACTIVE_URL, "");
+        if (active == null || active.length() == 0) {
+            active = Hawk.get(HawkConfig.API_URL, "");
+        }
+        return active == null ? "" : active;
+    }
+
     public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
-        // Embedded Source : Update in Strings.xml if required
         String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
-        if (apiUrl.isEmpty()) {
+        if (apiUrl == null || apiUrl.isEmpty()) {
             callback.error("源地址为空");
             return;
         }
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
+        fetchConfig(apiUrl, apiUrl, 0, new HashSet<String>(), useCache, callback);
+    }
+
+    private void fetchConfig(final String rootUrl, final String fetchUrl, final int depth, final HashSet<String> seen, final boolean useCache, final LoadConfigCallback callback) {
+        if (fetchUrl == null || fetchUrl.length() == 0) {
+            callback.error("源地址为空");
+            return;
+        }
+        if (Depot.isCycle(seen, fetchUrl)) {
+            callback.error("解析配置失败");
+            return;
+        }
+        seen.add(fetchUrl);
+        final File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(fetchUrl));
         if (useCache && cache.exists()) {
             try {
-                parseJson(apiUrl, cache);
-                callback.success();
-                return;
+                if (consumeConfig(rootUrl, fetchUrl, readCache(cache), depth, seen, useCache, callback)) return;
             } catch (Throwable th) {
                 th.printStackTrace();
             }
         }
-        String TempKey = null, configUrl = "", pk = ";pk;";
-        if (apiUrl.contains(pk)) {
-            String[] a = apiUrl.split(pk);
-            TempKey = a[1];
-            if (apiUrl.startsWith("clan")) {
-                configUrl = clanToAddress(a[0]);
-            } else if (apiUrl.startsWith("http")) {
-                configUrl = a[0];
-            } else {
-                configUrl = "http://" + a[0];
-            }
-        } else if (apiUrl.startsWith("clan")) {
-            configUrl = clanToAddress(apiUrl);
-        } else if (!apiUrl.startsWith("http")) {
-            configUrl = "http://" + configUrl;
-        } else {
-            configUrl = apiUrl;
-        }
-        System.out.println("API URL :" + configUrl);
-        String configKey = TempKey;
-        OkGo.<String>get(configUrl)
+        final String[] target = resolveFetch(fetchUrl);
+        OkGo.<String>get(target[0])
                 .headers("User-Agent", userAgent)
                 .headers("Accept", requestAccept)
                 .execute(new AbsCallback<String>() {
@@ -182,21 +184,10 @@ public class ApiConfig {
                     public void onSuccess(Response<String> response) {
                         try {
                             String json = response.body();
-                            parseJson(apiUrl, json);
-                            try {
-                                File cacheDir = cache.getParentFile();
-                                if (!cacheDir.exists())
-                                    cacheDir.mkdirs();
-                                if (cache.exists())
-                                    cache.delete();
-                                FileOutputStream fos = new FileOutputStream(cache);
-                                fos.write(json.getBytes("UTF-8"));
-                                fos.flush();
-                                fos.close();
-                            } catch (Throwable th) {
-                                th.printStackTrace();
+                            writeCache(cache, json);
+                            if (!consumeConfig(rootUrl, fetchUrl, json, depth, seen, useCache, callback)) {
+                                callback.error("解析配置失败");
                             }
-                            callback.success();
                         } catch (Throwable th) {
                             th.printStackTrace();
                             callback.error("解析配置失败");
@@ -208,9 +199,7 @@ public class ApiConfig {
                         super.onError(response);
                         if (cache.exists()) {
                             try {
-                                parseJson(apiUrl, cache);
-                                callback.success();
-                                return;
+                                if (consumeConfig(rootUrl, fetchUrl, readCache(cache), depth, seen, useCache, callback)) return;
                             } catch (Throwable th) {
                                 th.printStackTrace();
                             }
@@ -220,18 +209,90 @@ public class ApiConfig {
 
                     public String convertResponse(okhttp3.Response response) throws Throwable {
                         String result = "";
-                        if (response.body() == null) {
-                            result = "";
-                        } else {
-                            result = FindResult(response.body().string(), configKey);
+                        if (response.body() != null) {
+                            String key = target[1] == null || target[1].length() == 0 ? null : target[1];
+                            result = FindResult(response.body().string(), key);
                         }
-                        if (apiUrl.startsWith("clan")) {
-                            result = clanContentFix(clanToAddress(apiUrl), result);
+                        if (fetchUrl.startsWith("clan")) {
+                            result = clanContentFix(clanToAddress(fetchUrl), result);
                         }
-                        result = fixContentPath(apiUrl, result);
-                        return result;
+                        return fixContentPath(fetchUrl, result);
                     }
                 });
+    }
+
+    /**
+     * @return true when this body was accepted or a child fetch was started
+     */
+    private boolean consumeConfig(String rootUrl, String fetchUrl, String jsonStr, int depth, HashSet<String> seen, boolean useCache, LoadConfigCallback callback) throws Throwable {
+        String stripped = JsonCommentStripper.strip(jsonStr);
+        JsonObject info = new Gson().fromJson(stripped, JsonObject.class);
+        if (info == null) return false;
+        List<Depot> depots = Depot.from(info, fetchUrl);
+        if (!depots.isEmpty()) {
+            String remembered = depth == 0 ? ConfigStore.findPick(rootUrl) : "";
+            String child = Depot.childToFetch(depth, depots, remembered);
+            if (child == null || child.length() == 0) {
+                callback.error("解析配置失败");
+                return true;
+            }
+            if (depth == 0) {
+                ConfigStore.saveDepot(rootUrl, depots);
+                child = ConfigStore.choose(rootUrl, depots);
+            }
+            fetchConfig(rootUrl, child, depth + 1, seen, useCache, callback);
+            return true;
+        }
+        if (depth == 0) ConfigStore.clearDepot();
+        Hawk.put(HawkConfig.API_ACTIVE_URL, fetchUrl);
+        parseJson(fetchUrl, stripped);
+        callback.success();
+        return true;
+    }
+
+    private static String readCache(File cache) throws Throwable {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(cache), "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+        reader.close();
+        return sb.toString();
+    }
+
+    private static void writeCache(File cache, String json) {
+        try {
+            File cacheDir = cache.getParentFile();
+            if (cacheDir != null && !cacheDir.exists()) cacheDir.mkdirs();
+            if (cache.exists()) cache.delete();
+            FileOutputStream fos = new FileOutputStream(cache);
+            fos.write(json.getBytes("UTF-8"));
+            fos.flush();
+            fos.close();
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+    }
+
+    /** @return [requestUrl, decryptKey or empty] */
+    private String[] resolveFetch(String apiUrl) {
+        String configKey = "";
+        String configUrl;
+        String pk = ";pk;";
+        if (apiUrl.contains(pk)) {
+            String[] parts = apiUrl.split(pk);
+            configKey = parts.length > 1 ? parts[1] : "";
+            String address = parts[0];
+            if (address.startsWith("clan")) configUrl = clanToAddress(address);
+            else if (address.startsWith("http")) configUrl = address;
+            else configUrl = "http://" + address;
+        } else if (apiUrl.startsWith("clan")) {
+            configUrl = clanToAddress(apiUrl);
+        } else if (apiUrl.startsWith("file://") || apiUrl.startsWith("http")) {
+            configUrl = apiUrl;
+        } else {
+            configUrl = "http://" + apiUrl;
+        }
+        return new String[]{configUrl, configKey};
     }
 
     public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
@@ -346,7 +407,9 @@ public class ApiConfig {
     private static  String jarCache ="true";
     private void parseJson(String apiUrl, String jsonStr) {
 //        pyLoader.setConfig(jsonStr);
+        jsonStr = JsonCommentStripper.strip(jsonStr);
         JsonObject infoJson = new Gson().fromJson(jsonStr, JsonObject.class);
+        sourceBeanList.clear();
         jarCache = DefaultConfig.safeJsonString(infoJson, "jarCache", "true");
         // spider
         spider = DefaultConfig.safeJsonString(infoJson, "spider", "");

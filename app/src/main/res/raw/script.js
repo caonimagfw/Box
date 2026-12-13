@@ -3,7 +3,7 @@ function search() {
 }
 
 function api() {
-    doAction('api', { url: $('#diy_api_url').val() });
+    doAction('api', { name: $('#diy_api_name').val(), url: $('#diy_api_url').val() });
 }
 
 function live() {

@@ -50,6 +50,8 @@
 
     // Settings Menu Page //
     <string name="mn_config">配置地址</string>
+    <string name="mn_config_switch">配置切换</string>
+    <string name="dia_config_switch">选择配置</string>
     <string name="mn_home">数据源</string>
     <string name="mn_home_show">数据源显示</string>
     <string name="mn_home_type">推荐</string>
