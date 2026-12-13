@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.server;
 
+import com.github.tvbox.osc.util.AdSkipCoordinator;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
@@ -217,6 +218,9 @@ public class BufferProxy {
             }
         }
 
+        if ("main".equals(key)) {
+            AdSkipCoordinator.onPlaylist(raw, effectiveBaseUrl);
+        }
         HlsPlaylistRewriter.RewriteResult rewritten = HlsPlaylistRewriter.rewrite(raw, effectiveBaseUrl, prefix);
         if (rewritten.isMaster) {
             ps.variantUrls = rewritten.variantUrls;
