@@ -56,6 +56,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare local.properties
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ -z "$SDK_DIR" ]; then
+            echo "Android SDK path not found in ANDROID_SDK_ROOT or ANDROID_HOME" >&2
+            exit 1
+          fi
+          echo "sdk.dir=$SDK_DIR" > local.properties
+
       - name: Prepare build metadata
         id: meta
         shell: bash
