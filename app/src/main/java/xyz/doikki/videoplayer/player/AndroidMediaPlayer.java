@@ -6,11 +6,15 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.player.TrackInfo;
 import com.github.tvbox.osc.player.TrackInfoBean;
+import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.PlayerHelper;
 
 import java.util.Map;
@@ -27,6 +31,10 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     private int mBufferedPercent;
     protected Context mAppContext;
     private boolean mIsPreparing;
+    private int mBufferingStartCount;
+    private int mBufferingEndCount;
+    private long mBufferingStartElapsedMs;
+    private long mBufferingTotalMs;
 
     public AndroidMediaPlayer(Context context) {
         mAppContext = context.getApplicationContext();
@@ -130,6 +138,9 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void release() {
+        if (BuildConfig.DEBUG && mMediaPlayer != null) {
+            logDebugMetricsSummary(mMediaPlayer);
+        }
         mMediaPlayer.setOnErrorListener(null);
         mMediaPlayer.setOnCompletionListener(null);
         mMediaPlayer.setOnInfoListener(null);
@@ -243,6 +254,18 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public boolean onInfo(MediaPlayer mp, int what, int extra) {
+        if (BuildConfig.DEBUG) {
+            if (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START) {
+                mBufferingStartCount++;
+                mBufferingStartElapsedMs = SystemClock.elapsedRealtime();
+            } else if (what == AbstractPlayer.MEDIA_INFO_BUFFERING_END) {
+                mBufferingEndCount++;
+                if (mBufferingStartElapsedMs > 0L) {
+                    mBufferingTotalMs += Math.max(0L, SystemClock.elapsedRealtime() - mBufferingStartElapsedMs);
+                    mBufferingStartElapsedMs = 0L;
+                }
+            }
+        }
         //解决MEDIA_INFO_VIDEO_RENDERING_START多次回调问题
         if (what == AbstractPlayer.MEDIA_INFO_RENDERING_START) {
             if (mIsPreparing) {
@@ -253,6 +276,47 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             mPlayerEventListener.onInfo(what, extra);
         }
         return true;
+    }
+
+    private void logDebugMetricsSummary(MediaPlayer mp) {
+        if (mBufferingStartElapsedMs > 0L) {
+            mBufferingTotalMs += Math.max(0L, SystemClock.elapsedRealtime() - mBufferingStartElapsedMs);
+            mBufferingStartElapsedMs = 0L;
+        }
+        String frames = "unavailable";
+        String dropped = "unavailable";
+        String mime = "unavailable";
+        String size = "unavailable";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                PersistableBundle metrics = mp.getMetrics();
+                if (metrics != null) {
+                    if (metrics.containsKey(MediaPlayer.MetricsConstants.FRAMES)) {
+                        frames = String.valueOf(metrics.getInt(MediaPlayer.MetricsConstants.FRAMES));
+                    }
+                    if (metrics.containsKey(MediaPlayer.MetricsConstants.FRAMES_DROPPED)) {
+                        dropped = String.valueOf(metrics.getInt(MediaPlayer.MetricsConstants.FRAMES_DROPPED));
+                    }
+                    if (metrics.containsKey(MediaPlayer.MetricsConstants.MIME_TYPE_VIDEO)) {
+                        String m = metrics.getString(MediaPlayer.MetricsConstants.MIME_TYPE_VIDEO);
+                        if (m != null && !m.isEmpty()) mime = m;
+                    }
+                    if (metrics.containsKey(MediaPlayer.MetricsConstants.WIDTH)
+                            && metrics.containsKey(MediaPlayer.MetricsConstants.HEIGHT)) {
+                        size = metrics.getInt(MediaPlayer.MetricsConstants.WIDTH) + "x"
+                                + metrics.getInt(MediaPlayer.MetricsConstants.HEIGHT);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        LOG.i("SystemPlayerMetrics buf701=" + mBufferingStartCount
+                + " buf702=" + mBufferingEndCount
+                + " bufMs=" + mBufferingTotalMs
+                + " frames=" + frames
+                + " dropped=" + dropped
+                + " mime=" + mime
+                + " size=" + size);
     }
 
     @Override

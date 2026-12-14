@@ -3,6 +3,8 @@ package com.github.tvbox.osc.api;
 import static com.github.tvbox.osc.util.RegexUtils.getPattern;
 import android.app.Activity;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Base64;
 
@@ -29,6 +31,7 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.M3U8;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.FileUtils;
+import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.VideoParseRuler;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -43,20 +46,29 @@ import org.apache.commons.lang3.StringUtils;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import okhttp3.Call;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 
 import com.github.tvbox.osc.util.LOG;
 /**
@@ -82,6 +94,14 @@ public class ApiConfig {
     private final JsLoader jsLoader = new JsLoader();
     private final IPyLoader pyLoader =  new pyLoader();
     private final String userAgent = "okhttp/3.15";
+    private final ExecutorService configExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ConfigCacheManager cacheManager = new ConfigCacheManager(App.getInstance().getFilesDir());
+    private final AtomicReference<Call> activeConfigCall = new AtomicReference<>(null);
+    private final Object loadStateLock = new Object();
+    private final List<LoadConfigCallback> pendingCallbacks = new ArrayList<>();
+    private String inFlightKey = null;
+    private long inFlightGen = 0L;
 
     private final String requestAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9";
 
@@ -149,127 +169,164 @@ public class ApiConfig {
     }
 
     public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
-        String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
-        if (apiUrl == null || apiUrl.isEmpty()) {
-            callback.error("源地址为空");
-            return;
-        }
-        fetchConfig(apiUrl, apiUrl, 0, new HashSet<String>(), useCache, callback);
+        loadConfig(ConfigCacheManager.LoadMode.NORMAL, callback, activity);
     }
 
-    private void fetchConfig(final String rootUrl, final String fetchUrl, final int depth, final HashSet<String> seen, final boolean useCache, final LoadConfigCallback callback) {
-        if (fetchUrl == null || fetchUrl.length() == 0) {
-            callback.error("源地址为空");
+    public void loadConfig(final ConfigCacheManager.LoadMode mode, final LoadConfigCallback callback, Activity activity) {
+        final String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
+        if (apiUrl == null || apiUrl.isEmpty()) {
+            if (callback != null) callback.error("源地址为空");
             return;
         }
-        if (Depot.isCycle(seen, fetchUrl)) {
-            callback.error("解析配置失败");
-            return;
-        }
-        seen.add(fetchUrl);
-        final File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(fetchUrl));
-        if (useCache && cache.exists()) {
-            try {
-                if (consumeConfig(rootUrl, fetchUrl, readCache(cache), depth, seen, useCache, callback)) return;
-            } catch (Throwable th) {
-                th.printStackTrace();
+        final ConfigCacheManager.LoadMode effectiveMode = mode != null ? mode : ConfigCacheManager.LoadMode.NORMAL;
+        final String pick = ConfigStore.findPick(apiUrl);
+        final String requestKey = apiUrl + "|" + pick + "|" + effectiveMode.name();
+        final long requestGen;
+
+        synchronized (loadStateLock) {
+            if (requestKey.equals(inFlightKey) && inFlightGen == cacheManager.currentGeneration()) {
+                if (callback != null) pendingCallbacks.add(callback);
+                return;
             }
+            requestGen = cacheManager.nextGeneration();
+            inFlightKey = requestKey;
+            inFlightGen = requestGen;
+            pendingCallbacks.clear();
+            if (callback != null) pendingCallbacks.add(callback);
+            Call prev = activeConfigCall.getAndSet(null);
+            if (prev != null) prev.cancel();
         }
-        final String[] target = resolveFetch(fetchUrl);
-        OkGo.<String>get(target[0])
-                .headers("User-Agent", userAgent)
-                .headers("Accept", requestAccept)
-                .execute(new AbsCallback<String>() {
-                    @Override
-                    public void onSuccess(Response<String> response) {
-                        try {
-                            String json = response.body();
-                            writeCache(cache, json);
-                            if (!consumeConfig(rootUrl, fetchUrl, json, depth, seen, useCache, callback)) {
-                                callback.error("解析配置失败");
-                            }
-                        } catch (Throwable th) {
-                            th.printStackTrace();
-                            callback.error("解析配置失败");
-                        }
-                    }
 
-                    @Override
-                    public void onError(Response<String> response) {
-                        super.onError(response);
-                        if (cache.exists()) {
-                            try {
-                                if (consumeConfig(rootUrl, fetchUrl, readCache(cache), depth, seen, useCache, callback)) return;
-                            } catch (Throwable th) {
-                                th.printStackTrace();
+        configExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final ConfigCacheManager.ResolutionResult result = cacheManager.resolve(
+                        apiUrl,
+                        effectiveMode,
+                        requestGen,
+                        new ConfigCacheManager.Fetcher() {
+                            @Override
+                            public String fetch(String url) throws Exception {
+                                return fetchRemoteOrLocal(url);
+                            }
+                        },
+                        new ConfigCacheManager.PickProvider() {
+                            @Override
+                            public String findPick(String rootUrl) {
+                                return ConfigStore.findPick(rootUrl);
                             }
                         }
-                        callback.error("拉取配置失败\n" + (response.getException() != null ? response.getException().getMessage() : ""));
-                    }
+                );
 
-                    public String convertResponse(okhttp3.Response response) throws Throwable {
-                        String result = "";
-                        if (response.body() != null) {
-                            String key = target[1] == null || target[1].length() == 0 ? null : target[1];
-                            result = FindResult(response.body().string(), key);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        List<LoadConfigCallback> callbacks;
+                        synchronized (loadStateLock) {
+                            if (requestGen != inFlightGen || requestGen != cacheManager.currentGeneration()) {
+                                return;
+                            }
+                            callbacks = new ArrayList<>(pendingCallbacks);
+                            pendingCallbacks.clear();
+                            inFlightKey = null;
                         }
-                        if (fetchUrl.startsWith("clan")) {
-                            result = clanContentFix(clanToAddress(fetchUrl), result);
-                        }
-                        return fixContentPath(fetchUrl, result);
+                        publishConfigResult(result, callbacks);
                     }
                 });
+            }
+        });
     }
 
-    /**
-     * @return true when this body was accepted or a child fetch was started
-     */
-    private boolean consumeConfig(String rootUrl, String fetchUrl, String jsonStr, int depth, HashSet<String> seen, boolean useCache, LoadConfigCallback callback) throws Throwable {
-        String stripped = JsonCommentStripper.strip(jsonStr);
-        JsonObject info = new Gson().fromJson(stripped, JsonObject.class);
-        if (info == null) return false;
-        List<Depot> depots = Depot.from(info, fetchUrl);
-        if (!depots.isEmpty()) {
-            String remembered = depth == 0 ? ConfigStore.findPick(rootUrl) : "";
-            String child = Depot.childToFetch(depth, depots, remembered);
-            if (child == null || child.length() == 0) {
-                callback.error("解析配置失败");
-                return true;
-            }
-            if (depth == 0) {
-                ConfigStore.saveDepot(rootUrl, depots);
-                child = ConfigStore.choose(rootUrl, depots);
-            }
-            fetchConfig(rootUrl, child, depth + 1, seen, useCache, callback);
-            return true;
+    private void publishConfigResult(ConfigCacheManager.ResolutionResult result, List<LoadConfigCallback> callbacks) {
+        if (result == null || result.status == ConfigCacheManager.Status.STALE) {
+            return;
         }
-        if (depth == 0) ConfigStore.clearDepot();
-        Hawk.put(HawkConfig.API_ACTIVE_URL, fetchUrl);
-        parseJson(fetchUrl, stripped);
-        callback.success();
-        return true;
+        if (result.status == ConfigCacheManager.Status.SUCCESS || result.status == ConfigCacheManager.Status.FALLBACK_USED) {
+            try {
+                if (!result.rootDepots.isEmpty()) {
+                    ConfigStore.saveDepot(result.rootUrl, result.rootDepots);
+                } else {
+                    ConfigStore.clearDepot();
+                }
+                Hawk.put(HawkConfig.API_ACTIVE_URL, result.activeUrl);
+                parseJson(result.activeUrl, result.finalStrippedJson);
+            } catch (Throwable th) {
+                th.printStackTrace();
+                for (LoadConfigCallback cb : callbacks) {
+                    cb.error("解析配置失败");
+                }
+                return;
+            }
+            for (LoadConfigCallback cb : callbacks) {
+                if (result.status == ConfigCacheManager.Status.FALLBACK_USED && cb instanceof ConfigResultCallback) {
+                    ((ConfigResultCallback) cb).fallback(result.errorMessage);
+                } else {
+                    cb.success();
+                }
+            }
+            return;
+        }
+        String err = (result.errorMessage != null && !result.errorMessage.isEmpty())
+                ? "拉取配置失败\n" + result.errorMessage
+                : "拉取配置失败";
+        for (LoadConfigCallback cb : callbacks) {
+            cb.error(err);
+        }
     }
 
-    private static String readCache(File cache) throws Throwable {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(cache), "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = reader.readLine()) != null) sb.append(line).append('\n');
-        reader.close();
-        return sb.toString();
+    private String fetchRemoteOrLocal(String fetchUrl) throws Exception {
+        final String[] target = resolveFetch(fetchUrl);
+        String requestUrl = target[0];
+        String key = (target[1] == null || target[1].length() == 0) ? null : target[1];
+        String rawBody;
+
+        if (requestUrl.startsWith("file://")) {
+            String path = Uri.parse(requestUrl).getPath();
+            if (path == null || path.isEmpty()) {
+                throw new IOException("本地路径无效");
+            }
+            rawBody = readLocalFileUtf8(new File(path));
+        } else {
+            OkHttpClient client = OkGoHelper.getDefaultClient();
+            Request req = new Request.Builder()
+                    .url(requestUrl)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", requestAccept)
+                    .build();
+            Call call = client.newCall(req);
+            activeConfigCall.set(call);
+            okhttp3.Response resp = null;
+            try {
+                resp = call.execute();
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    throw new IOException("HTTP " + (resp != null ? resp.code() : -1));
+                }
+                rawBody = resp.body().string();
+            } finally {
+                activeConfigCall.compareAndSet(call, null);
+                if (resp != null) resp.close();
+            }
+        }
+
+        String result = FindResult(rawBody, key);
+        if (fetchUrl.startsWith("clan")) {
+            result = clanContentFix(clanToAddress(fetchUrl), result);
+        }
+        return fixContentPath(fetchUrl, result);
     }
 
-    private static void writeCache(File cache, String json) {
+    private static String readLocalFileUtf8(File file) throws IOException {
+        FileInputStream fis = new FileInputStream(file);
         try {
-            File cacheDir = cache.getParentFile();
-            if (cacheDir != null && !cacheDir.exists()) cacheDir.mkdirs();
-            if (cache.exists()) cache.delete();
-            FileOutputStream fos = new FileOutputStream(cache);
-            fos.write(json.getBytes("UTF-8"));
-            fos.flush();
-            fos.close();
-        } catch (Throwable th) {
-            th.printStackTrace();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            fis.close();
         }
     }
 
@@ -831,6 +888,10 @@ public class ApiConfig {
         void retry();
 
         void error(String msg);
+    }
+
+    public interface ConfigResultCallback extends LoadConfigCallback {
+        void fallback(String msg);
     }
 
     public interface FastParseCallback {

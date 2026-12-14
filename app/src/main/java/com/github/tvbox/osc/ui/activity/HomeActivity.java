@@ -39,6 +39,7 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
+import com.github.tvbox.osc.api.ConfigCacheManager;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.base.BaseLazyFragment;
@@ -133,6 +134,8 @@ public class HomeActivity extends BaseActivity {
     }
 
     boolean useCacheConfig = false;
+    private boolean forceRefreshConfig = false;
+    private boolean suppressJarOkToast = false;
 
     @Override
     protected void init() {
@@ -145,10 +148,16 @@ public class HomeActivity extends BaseActivity {
         initView();
         initViewModel();
         useCacheConfig = false;
+        forceRefreshConfig = false;
+        suppressJarOkToast = false;
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
             useCacheConfig = bundle.getBoolean("useCache", false);
+            forceRefreshConfig = bundle.getBoolean("forceRefreshConfig", false);
+            if (forceRefreshConfig) {
+                intent.removeExtra("forceRefreshConfig");
+            }
         }
         initData();
     }
@@ -468,9 +477,10 @@ public class HomeActivity extends BaseActivity {
                         mHandler.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                if (!useCacheConfig) {
+                                if (!useCacheConfig && !suppressJarOkToast) {
                                     Toast.makeText(HomeActivity.this, getString(R.string.hm_ok), Toast.LENGTH_SHORT).show();
                                 }
+                                suppressJarOkToast = false;
                                 initData();
                             }
                         }, 50);
@@ -500,7 +510,12 @@ public class HomeActivity extends BaseActivity {
             }
             return;
         }
-        ApiConfig.get().loadConfig(useCacheConfig, new ApiConfig.LoadConfigCallback() {
+        final boolean isForceRefresh = forceRefreshConfig;
+        forceRefreshConfig = false;
+        ConfigCacheManager.LoadMode loadMode = isForceRefresh
+                ? ConfigCacheManager.LoadMode.FORCE_REFRESH
+                : ConfigCacheManager.LoadMode.NORMAL;
+        ApiConfig.get().loadConfig(loadMode, new ApiConfig.ConfigResultCallback() {
             TipDialog dialog = null;
 
             @Override
@@ -518,6 +533,28 @@ public class HomeActivity extends BaseActivity {
                 dataInitOk = true;
                 if (ApiConfig.get().getSpider().isEmpty()) {
                     jarInitOk = true;
+                }
+                if (isForceRefresh) {
+                    suppressJarOkToast = true;
+                    Toast.makeText(HomeActivity.this, getString(R.string.hm_config_refreshed), Toast.LENGTH_SHORT).show();
+                }
+                mHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        initData();
+                    }
+                }, 50);
+            }
+
+            @Override
+            public void fallback(String msg) {
+                dataInitOk = true;
+                if (ApiConfig.get().getSpider().isEmpty()) {
+                    jarInitOk = true;
+                }
+                if (isForceRefresh) {
+                    suppressJarOkToast = true;
+                    Toast.makeText(HomeActivity.this, getString(R.string.hm_config_refresh_fallback), Toast.LENGTH_LONG).show();
                 }
                 mHandler.postDelayed(new Runnable() {
                     @Override

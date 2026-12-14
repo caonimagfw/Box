@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.server;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.util.AdSkipCoordinator;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
@@ -70,13 +71,20 @@ public class BufferProxy {
     public static String wrap(String url, Map<String, String> headers, int playerType) {
         if (url == null || url.isEmpty()) return url;
         int threads = Hawk.get(HawkConfig.PLAY_BUFFER_THREADS, 4);
-        if (threads <= 0) return url;
-        if (playerType != 0 && playerType != 1 && playerType != 2) return url;
+        if (threads <= 0) {
+            logDebugBypass("threads_off", playerType);
+            return url;
+        }
+        if (playerType != 0 && playerType != 1 && playerType != 2) {
+            logDebugBypass("player_type", playerType);
+            return url;
+        }
 
         String lower = url.toLowerCase();
         if (lower.startsWith("rtsp://") || lower.startsWith("rtmp://")
                 || lower.startsWith("file://") || lower.startsWith("data:")
                 || lower.contains(".mpd") || lower.contains("type=mpd")) {
+            logDebugBypass("scheme_or_dash", playerType);
             return url;
         }
 
@@ -272,5 +280,13 @@ public class BufferProxy {
 
     public static void onTrimMemory() {
         SLAB_POOL.trimFree();
+    }
+
+    private static void logDebugBypass(String reason, int playerType) {
+        if (!BuildConfig.DEBUG) return;
+        try {
+            LOG.i("BufferProxy path=BYPASS reason=" + reason + " playerType=" + playerType);
+        } catch (Throwable ignored) {
+        }
     }
 }

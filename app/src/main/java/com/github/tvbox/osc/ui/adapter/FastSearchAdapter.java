@@ -8,6 +8,7 @@ import com.chad.library.adapter.base.BaseViewHolder;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.Movie;
+import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.ImgUtil;
 
@@ -25,7 +26,11 @@ public class FastSearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
 
         // with preview
         helper.setText(R.id.tvName, item.name);
-        helper.setText(R.id.tvSite, ApiConfig.get().getSource(item.sourceKey).getName());
+        String sourceName = sourceName(item.sourceKey);
+        helper.setVisible(R.id.tvSite, !TextUtils.isEmpty(sourceName));
+        if (!TextUtils.isEmpty(sourceName)) {
+            helper.setText(R.id.tvSite, sourceName);
+        }
         helper.setVisible(R.id.tvNote, item.note != null && !item.note.isEmpty());
         if (item.note != null && !item.note.isEmpty()) {
             helper.setText(R.id.tvNote, item.note);
@@ -37,5 +42,16 @@ public class FastSearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHol
         } else {
             ivThumb.setImageResource(R.drawable.img_loading_placeholder);
         }
+    }
+
+    private String sourceName(String sourceKey) {
+        if (sourceKey == null) {
+            return "";
+        }
+        SourceBean source = ApiConfig.get().getSource(sourceKey);
+        if (source == null || source.getName() == null) {
+            return "";
+        }
+        return source.getName();
     }
 }

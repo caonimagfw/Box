@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.server;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 
@@ -15,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import fi.iki.elonen.NanoHTTPD;
 import okhttp3.Call;
@@ -42,6 +44,11 @@ public class SegmentPrefetcher {
     private final ConcurrentHashMap<Integer, Call> activeCalls = new ConcurrentHashMap<>();
     private volatile int lastRequestedIndex = -1;
     private volatile boolean closed = false;
+    private final AtomicLong cacheHits = new AtomicLong(0);
+    private final AtomicLong waitCount = new AtomicLong(0);
+    private final AtomicLong totalWaitMs = new AtomicLong(0);
+    private final AtomicLong maxWaitMs = new AtomicLong(0);
+    private final AtomicLong passthroughCount = new AtomicLong(0);
 
     public SegmentPrefetcher(String sid, int threads, SlabPool slabPool,
                              Map<String, String> headers, List<String> segmentUrls) {
@@ -76,23 +83,29 @@ public class SegmentPrefetcher {
 
         SlabPool.SlabBuffer ready = cachedSegments.get(index);
         if (ready != null && !ready.isReleased()) {
+            cacheHits.incrementAndGet();
             return buildSlabResponse(ready);
         }
 
         Future<SlabPool.SlabBuffer> future = inflight.get(index);
         if (future != null) {
+            long waitStart = System.currentTimeMillis();
             try {
                 SlabPool.SlabBuffer buf = future.get(20, TimeUnit.SECONDS);
+                recordWait(System.currentTimeMillis() - waitStart);
                 if (buf != null && !buf.isReleased()) {
                     return buildSlabResponse(buf);
                 }
             } catch (Throwable t) {
+                recordWait(System.currentTimeMillis() - waitStart);
                 LOG.e("BufferProxy[" + sid + "] seg=" + index + " wait failed: " + t.getMessage());
             }
         }
 
         // Urgent fetch for the currently requested segment; fallback to direct stream if pool is full or segment > 24MB.
+        long urgentStart = System.currentTimeMillis();
         SlabPool.SlabBuffer fetched = fetchIntoSlabs(index, true);
+        recordWait(System.currentTimeMillis() - urgentStart);
         if (fetched != null && !fetched.isReleased()) {
             SlabPool.SlabBuffer old = cachedSegments.put(index, fetched);
             if (old != null && old != fetched) {
@@ -101,6 +114,7 @@ public class SegmentPrefetcher {
             return buildSlabResponse(fetched);
         }
 
+        passthroughCount.incrementAndGet();
         return passthroughStream(index);
     }
 
@@ -310,8 +324,30 @@ public class SegmentPrefetcher {
         }
     }
 
+    private void recordWait(long elapsedMs) {
+        long safe = Math.max(0L, elapsedMs);
+        waitCount.incrementAndGet();
+        totalWaitMs.addAndGet(safe);
+        long prev;
+        while (safe > (prev = maxWaitMs.get())) {
+            if (maxWaitMs.compareAndSet(prev, safe)) break;
+        }
+    }
+
     public void close() {
+        if (closed) return;
         closed = true;
+        if (BuildConfig.DEBUG) {
+            try {
+                LOG.i("BufferProxy[" + sid + "] path=HLS_PREFETCH threads=" + threads
+                        + " hits=" + cacheHits.get()
+                        + " waits=" + waitCount.get()
+                        + " waitTotalMs=" + totalWaitMs.get()
+                        + " waitMaxMs=" + maxWaitMs.get()
+                        + " passthrough=" + passthroughCount.get());
+            } catch (Throwable ignored) {
+            }
+        }
         for (Call c : activeCalls.values()) {
             try {
                 c.cancel();

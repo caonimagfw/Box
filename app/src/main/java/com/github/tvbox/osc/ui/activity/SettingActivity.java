@@ -49,6 +49,7 @@ public class SettingActivity extends BaseActivity {
     private String currentLive;
     private int homeRec;
     private int dnsOpt;
+    private boolean forceRefreshTriggered = false;
 
     @Override
     protected int getLayoutResID() {
@@ -179,6 +180,17 @@ public class SettingActivity extends BaseActivity {
             mHandler.postDelayed(mDataRunnable, 200);
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    public void triggerForceRefreshConfig() {
+        if (forceRefreshTriggered) {
+            return;
+        }
+        forceRefreshTriggered = true;
+        AppManager.getInstance().finishAllActivity();
+        Bundle bundle = new Bundle();
+        bundle.putBoolean("forceRefreshConfig", true);
+        jumpActivity(HomeActivity.class, bundle);
     }
 
     @Override

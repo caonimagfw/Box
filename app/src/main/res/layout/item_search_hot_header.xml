@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tvHotHeader"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:focusable="false"
+    android:focusableInTouchMode="false"
+    android:paddingTop="@dimen/vs_10"
+    android:paddingBottom="@dimen/vs_4"
+    android:textSize="@dimen/ts_20"
+    android:textStyle="bold" />

@@ -8,6 +8,7 @@ import com.chad.library.adapter.base.BaseViewHolder;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.Movie;
+import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.ImgUtil;
 import com.orhanobut.hawk.Hawk;
@@ -22,11 +23,15 @@ public class SearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder>
     @Override
     protected void convert(BaseViewHolder helper, Movie.Video item) {
         // lite
+        String sourceName = sourceName(item.sourceKey);
         if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) == 0) {
-            helper.setText(R.id.tvName, String.format("%s  %s %s %s", ApiConfig.get().getSource(item.sourceKey).getName(), item.name, item.type == null ? "" : item.type, item.note == null ? "" : item.note));
+            helper.setText(R.id.tvName, String.format("%s  %s %s %s", sourceName, item.name, item.type == null ? "" : item.type, item.note == null ? "" : item.note));
         } else {// with preview
             helper.setText(R.id.tvName, item.name);
-            helper.setText(R.id.tvSite, ApiConfig.get().getSource(item.sourceKey).getName());
+            helper.setVisible(R.id.tvSite, !TextUtils.isEmpty(sourceName));
+            if (!TextUtils.isEmpty(sourceName)) {
+                helper.setText(R.id.tvSite, sourceName);
+            }
             helper.setVisible(R.id.tvNote, item.note != null && !item.note.isEmpty());
             if (item.note != null && !item.note.isEmpty()) {
                 helper.setText(R.id.tvNote, item.note);
@@ -39,5 +44,16 @@ public class SearchAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder>
                 ivThumb.setImageResource(R.drawable.img_loading_placeholder);
             }
         }
+    }
+
+    private String sourceName(String sourceKey) {
+        if (sourceKey == null) {
+            return "";
+        }
+        SourceBean source = ApiConfig.get().getSource(sourceKey);
+        if (source == null || source.getName() == null) {
+            return "";
+        }
+        return source.getName();
     }
 }

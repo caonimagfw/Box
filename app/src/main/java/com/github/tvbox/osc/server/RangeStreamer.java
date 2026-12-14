@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.server;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 
@@ -14,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -119,6 +121,10 @@ public class RangeStreamer {
     private volatile long totalLength = -1;
     private volatile String contentType = "video/mp4";
     private volatile boolean closed = false;
+    private final AtomicLong chunkWaits = new AtomicLong(0);
+    private final AtomicLong totalWaitMs = new AtomicLong(0);
+    private final AtomicLong maxWaitMs = new AtomicLong(0);
+    private final AtomicLong passthroughCount = new AtomicLong(0);
 
     public RangeStreamer(String sid, String url, Map<String, String> headers, int threads, SlabPool slabPool) {
         this.sid = sid;
@@ -136,6 +142,7 @@ public class RangeStreamer {
         probeIfNeeded();
         String rangeHeader = session.getHeaders().get("range");
         if (!rangeSupported || totalLength <= 0) {
+            passthroughCount.incrementAndGet();
             return passthrough(rangeHeader);
         }
 
@@ -234,8 +241,31 @@ public class RangeStreamer {
         return rb;
     }
 
+    private void recordWait(long elapsedMs) {
+        long safe = Math.max(0L, elapsedMs);
+        chunkWaits.incrementAndGet();
+        totalWaitMs.addAndGet(safe);
+        long prev;
+        while (safe > (prev = maxWaitMs.get())) {
+            if (maxWaitMs.compareAndSet(prev, safe)) break;
+        }
+    }
+
     public void close() {
+        if (closed) return;
         closed = true;
+        if (BuildConfig.DEBUG) {
+            try {
+                String path = rangeSupported ? "RANGE_CONCURRENT" : "PASSTHROUGH";
+                LOG.i("BufferProxy[" + sid + "] path=" + path
+                        + " threads=" + threads
+                        + " waits=" + chunkWaits.get()
+                        + " waitTotalMs=" + totalWaitMs.get()
+                        + " waitMaxMs=" + maxWaitMs.get()
+                        + " passthrough=" + passthroughCount.get());
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /**
@@ -337,13 +367,16 @@ public class RangeStreamer {
             Future<SlabPool.SlabBuffer> next = queue.poll();
             if (next == null) return false;
             fillWindow();
+            long waitStart = System.currentTimeMillis();
             try {
                 SlabPool.SlabBuffer buf = next.get();
+                recordWait(System.currentTimeMillis() - waitStart);
                 if (buf == null || buf.size() <= 0) return false;
                 currentBuf = buf;
                 currentStream = buf.openStream();
                 return true;
             } catch (Throwable t) {
+                recordWait(System.currentTimeMillis() - waitStart);
                 throw new IOException("Failed reading concurrent chunk", t);
             }
         }

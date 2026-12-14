@@ -215,6 +215,20 @@ public class ApiDialog extends BaseDialog {
                 dialog.show();
             }
         });
+        findViewById(R.id.refreshConfig).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String savedApi = Hawk.get(HawkConfig.API_URL, "");
+                if (savedApi == null || savedApi.trim().isEmpty()) {
+                    Toast.makeText(getContext(), "源地址为空", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (refreshListener != null) {
+                    refreshListener.onRefresh();
+                }
+                dismiss();
+            }
+        });
         findViewById(R.id.storagePermission).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -273,9 +287,18 @@ public class ApiDialog extends BaseDialog {
         this.listener = listener;
     }
 
+    public void setOnRefreshListener(OnRefreshListener refreshListener) {
+        this.refreshListener = refreshListener;
+    }
+
     OnListener listener = null;
+    OnRefreshListener refreshListener = null;
 
     public interface OnListener {
         void onchange(String api);
+    }
+
+    public interface OnRefreshListener {
+        void onRefresh();
     }
 }

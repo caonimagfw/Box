@@ -176,6 +176,14 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         tvApi.setText(ConfigStore.displayOf(api));
                     }
                 });
+                dialog.setOnRefreshListener(new ApiDialog.OnRefreshListener() {
+                    @Override
+                    public void onRefresh() {
+                        if (mActivity instanceof SettingActivity) {
+                            ((SettingActivity) mActivity).triggerForceRefreshConfig();
+                        }
+                    }
+                });
                 dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
                     @Override
                     public void onDismiss(DialogInterface dialog) {
