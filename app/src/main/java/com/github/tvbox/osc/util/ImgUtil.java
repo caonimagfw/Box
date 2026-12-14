@@ -145,6 +145,44 @@ public class ImgUtil {
         }
     }
 
+    /**
+     * Loads a full-bleed poster. Corner rounding is left to the container's outline clip.
+     * The placeholder keeps its natural size (CENTER); only a decoded poster is center-cropped.
+     */
+    public static void loadPoster(String url, ImageView view) {
+        // Cancel any in-flight request so a stale poster cannot land on a rebound card.
+        Glide.with(App.getInstance()).clear(view);
+        view.setScaleType(ImageView.ScaleType.CENTER);
+        view.setImageResource(R.drawable.img_loading_placeholder);
+        if (TextUtils.isEmpty(url)) {
+            return;
+        }
+        RequestOptions requestOptions = new RequestOptions()
+            .format(DecodeFormat.PREFER_RGB_565)
+            .diskCacheStrategy(getDiskCacheStrategy(4))
+            .dontAnimate()
+            .centerCrop();
+        Glide.with(App.getInstance())
+            .asBitmap()
+            .load(getUrl(url))
+            .error(R.drawable.img_loading_placeholder)
+            .placeholder(R.drawable.img_loading_placeholder)
+            .listener(new RequestListener<Bitmap>() {
+                @Override
+                public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {
+                    return false;
+                }
+
+                @Override
+                public boolean onResourceReady(Bitmap resource, Object model, Target<Bitmap> target, DataSource dataSource, boolean isFirstResource) {
+                    view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    return false;
+                }
+            })
+            .apply(requestOptions)
+            .into(view);
+    }
+
     /*
      * 使用Glide方式获取视频某一帧
      * @param uri 视频地址

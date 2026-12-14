@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 搜索海报卡片底色，同时作为 clipToOutline 的圆角轮廓 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#36ffffff" />
+    <corners android:radius="14px" />
+</shape>
