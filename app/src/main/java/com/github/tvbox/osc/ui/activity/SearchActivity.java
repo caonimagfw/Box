@@ -244,30 +244,31 @@ public class SearchActivity extends BaseActivity {
                 }
             }
         });
-		//添加放大效果
-        mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
-            @Override
-            public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.06f).scaleY(1.06f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-
-            }
-        });
         mGridView.setHasFixedSize(false);
         // lite
-        if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) == 0)
+        if (Hawk.get(HawkConfig.SEARCH_VIEW, 0) == 0) {
+            // 添加放大效果 (poster cards scale themselves, see SearchPosterCard)
+            mGridView.setOnItemListener(new TvRecyclerView.OnItemListener() {
+                @Override
+                public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
+                    itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                }
+
+                @Override
+                public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
+                    itemView.animate().scaleX(1.06f).scaleY(1.06f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
+                }
+
+                @Override
+                public void onItemClick(TvRecyclerView parent, View itemView, int position) {
+
+                }
+            });
             mGridView.setLayoutManager(new V7LinearLayoutManager(this.mContext, 1, false));
+        } else {
             // with preview
-        else
-            mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 3));
+            mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 5));
+        }
         searchAdapter = new SearchAdapter();
         mGridView.setAdapter(searchAdapter);
         searchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {

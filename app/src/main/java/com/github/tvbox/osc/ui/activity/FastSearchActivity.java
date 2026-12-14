@@ -2,8 +2,8 @@ package com.github.tvbox.osc.ui.activity;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.View;
-import android.view.animation.BounceInterpolator;// 添加选中放大效果
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -72,6 +72,7 @@ public class FastSearchActivity extends BaseActivity {
     private FastListAdapter spListAdapter;
     private String searchTitle = "";
     private HashMap<String, String> spNames;
+    private static final int POSTER_SPAN_COUNT = 5;
     private boolean isFilterMode = false;
     private String searchFilterKey = "";    // 过滤的key
     private HashMap<String, ArrayList<Movie.Video>> resultVods; // 搜索结果
@@ -174,9 +175,8 @@ public class FastSearchActivity extends BaseActivity {
                 filterResult(spName);
             }
         });
-        bindPosterFocusScale(mGridView);
         // mGridView.setHasFixedSize(true);
-        mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 3));
+        mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, POSTER_SPAN_COUNT));
 
         searchAdapter = new FastSearchAdapter();
         mGridView.setAdapter(searchAdapter);
@@ -204,8 +204,7 @@ public class FastSearchActivity extends BaseActivity {
             }
         });
 
-        mGridViewFilter.setLayoutManager(new V7GridLayoutManager(this.mContext, 3));
-        bindPosterFocusScale(mGridViewFilter);
+        mGridViewFilter.setLayoutManager(new V7GridLayoutManager(this.mContext, POSTER_SPAN_COUNT));
         searchAdapterFilter = new FastSearchAdapter();
         mGridViewFilter.setAdapter(searchAdapterFilter);
         searchAdapterFilter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
@@ -248,42 +247,26 @@ public class FastSearchActivity extends BaseActivity {
         searchWordAdapter.setNewData(new ArrayList<>());
     }
 
-    private void bindPosterFocusScale(TvRecyclerView grid) {
-        grid.setOnItemListener(new TvRecyclerView.OnItemListener() {
-            @Override
-            public void onItemPreSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.0f).scaleY(1.0f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
-                itemView.animate().scaleX(1.06f).scaleY(1.06f).setDuration(300).setInterpolator(new BounceInterpolator()).start();
-            }
-
-            @Override
-            public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-            }
-        });
-    }
-
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
     }
 
     private void filterResult(String spName) {
-        if (spName == getString(R.string.fs_show_all)) {
+        if (getString(R.string.fs_show_all).equals(spName)) {
+            searchFilterKey = "";
             mGridView.setVisibility(View.VISIBLE);
             mGridViewFilter.setVisibility(View.GONE);
             return;
         }
         String key = spNames.get(spName);
-        if (key.isEmpty()) return;
+        if (key == null || key.isEmpty()) return;
 
-        if (searchFilterKey == key) return;
+        if (key.equals(searchFilterKey)) return;
         searchFilterKey = key;
 
         List<Movie.Video> list = resultVods.get(key);
-        searchAdapterFilter.setNewData(list);
+        // Copy: resultVods keeps growing while the adapter owns its own list.
+        searchAdapterFilter.setNewData(list == null ? new ArrayList<>() : new ArrayList<>(list));
         mGridView.setVisibility(View.GONE);
         mGridViewFilter.setVisibility(View.VISIBLE);
     }
@@ -477,8 +460,12 @@ public class FastSearchActivity extends BaseActivity {
 
         if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
             List<Movie.Video> data = new ArrayList<>();
+            List<Movie.Video> filterAppend = new ArrayList<>();
             for (Movie.Video video : absXml.movie.videoList) {
                 data.add(video);
+                if (!TextUtils.isEmpty(searchFilterKey) && searchFilterKey.equals(video.sourceKey)) {
+                    filterAppend.add(video);
+                }
                 if (!resultVods.containsKey(video.sourceKey)) {
                     resultVods.put(video.sourceKey, new ArrayList<Movie.Video>());
                 }
@@ -488,6 +475,9 @@ public class FastSearchActivity extends BaseActivity {
                 }
             }
 
+            if (!filterAppend.isEmpty()) {
+                searchAdapterFilter.addData(filterAppend);
+            }
             if (searchAdapter.getData().size() > 0) {
                 searchAdapter.addData(data);
             } else {

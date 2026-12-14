@@ -92,7 +92,7 @@
                 android:layout_height="match_parent"
                 android:clipChildren="false"
                 android:clipToPadding="false"
-                android:visibility="invisible"
+                android:visibility="gone"
                 android:padding="@dimen/vs_15"
                 app:tv_horizontalSpacingWithMargins="@dimen/vs_12"
                 app:tv_selectedItemIsCentered="true"
