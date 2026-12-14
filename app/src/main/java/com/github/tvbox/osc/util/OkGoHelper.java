@@ -56,6 +56,7 @@ public class OkGoHelper {
 
     static void initExoOkHttpClient() {
         OkHttpClient.Builder builder = new OkHttpClient.Builder();
+        builder.addInterceptor(new GitHubProxy());
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor("OkExoPlayer");
 
         if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
@@ -170,6 +171,7 @@ public class OkGoHelper {
         //builder.retryOnConnectionFailure(false);
         builder.connectionSpecs(getConnectionSpec());
         builder = builder.addInterceptor(loggingInterceptor)
+                .addInterceptor(new GitHubProxy())
                 .readTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)
                 .writeTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)
                 .connectTimeout(DEFAULT_MILLISECONDS, TimeUnit.MILLISECONDS)

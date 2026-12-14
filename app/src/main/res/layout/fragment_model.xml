@@ -1404,6 +1404,8 @@
 
                 </LinearLayout>
 
+                <include layout="@layout/setting_github_proxy" />
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="@dimen/vs_50"
