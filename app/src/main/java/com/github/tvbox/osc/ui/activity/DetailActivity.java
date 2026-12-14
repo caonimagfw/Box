@@ -129,6 +129,10 @@ public class DetailActivity extends BaseActivity {
     public String vodId;
     public String sourceKey;
     public String firstsourceKey;
+    public static final String EXTRA_SEARCH_ON_EMPTY = "searchOnEmpty";
+    public static final String EXTRA_USE_FAST_SEARCH = "useFastSearch";
+    private String fallbackSearchTitle;
+    private boolean fallbackUsesFastSearch;
     boolean seriesSelect = false;
     private View seriesFlagFocus = null;
     private HashMap<String, String> mCheckSources = null;
@@ -736,9 +740,11 @@ public class DetailActivity extends BaseActivity {
                     showSuccess();
                     if (!TextUtils.isEmpty(absXml.msg) && !absXml.msg.equals("数据列表")) {
                         Toast.makeText(DetailActivity.this, absXml.msg, Toast.LENGTH_SHORT).show();
+                        if (searchByTitleInstead()) return;
                         showEmpty();
                         return;
                     }
+                    fallbackSearchTitle = null;
                     mVideo = absXml.movie.videoList.get(0);
                     mVideo.id = vodId;
                     if (TextUtils.isEmpty(mVideo.name)) mVideo.name = "片名";
@@ -829,6 +835,7 @@ public class DetailActivity extends BaseActivity {
                         mEmptyPlayList.setVisibility(View.VISIBLE);
                     }
                 } else {
+                    if (searchByTitleInstead()) return;
                     showEmpty();
                     llPlayerFragmentContainer.setVisibility(View.GONE);
                     llPlayerFragmentContainerBlock.setVisibility(View.GONE);
@@ -857,8 +864,27 @@ public class DetailActivity extends BaseActivity {
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
+            if (bundle.getBoolean(EXTRA_SEARCH_ON_EMPTY, false)) {
+                fallbackSearchTitle = bundle.getString("title", "").trim();
+                fallbackUsesFastSearch = bundle.getBoolean(EXTRA_USE_FAST_SEARCH, false);
+            }
             loadDetail(bundle.getString("id", null), bundle.getString("sourceKey", ""));
         }
+    }
+
+    /**
+     * Replaces this page with a title search when the opening list asked for it and the
+     * site returned no detail. Runs at most once so a later source switch cannot re-trigger it.
+     */
+    private boolean searchByTitleInstead() {
+        String title = fallbackSearchTitle;
+        fallbackSearchTitle = null;
+        if (TextUtils.isEmpty(title)) return false;
+        Bundle bundle = new Bundle();
+        bundle.putString("title", title);
+        jumpActivity(fallbackUsesFastSearch ? FastSearchActivity.class : SearchActivity.class, bundle);
+        finish();
+        return true;
     }
 
     private void loadDetail(String vid, String key) {

@@ -101,7 +101,8 @@
     <string name="dia_dns">Select DNS</string>
     <string name="github_proxy_on">GitHub acceleration: On</string>
     <string name="github_proxy_off">GitHub acceleration: Off</string>
-    <string name="github_proxy_address">GitHub proxy address</string>
+    <string name="github_proxy_address">Proxy address</string>
+    <string name="dia_github_proxy">Select GitHub proxy address</string>
     <string name="dia_buffer_threads">Select Buffer Threads</string>
     <string name="dia_locale">Select Language</string>
     <string name="dia_theme">Select Theme</string>

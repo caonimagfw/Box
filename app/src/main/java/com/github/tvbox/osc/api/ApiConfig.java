@@ -42,7 +42,6 @@ import com.lzy.okgo.callback.AbsCallback;
 import com.lzy.okgo.model.Response;
 import com.orhanobut.hawk.Hawk;
 
-import org.apache.commons.lang3.StringUtils;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -82,6 +81,7 @@ public class ApiConfig {
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
     private final List<LiveChannelGroup> liveChannelGroupList;
+    private JsonArray inlineLiveGroups = new JsonArray();
     private final List<ParseBean> parseBeanList;
     private List<String> vipParseFlags;
     private List<IJKCode> ijkCodes;
@@ -473,7 +473,8 @@ public class ApiConfig {
         // wallpaper
         wallpaper = DefaultConfig.safeJsonString(infoJson, "wallpaper", "");
         // 直播播放请求头
-        livePlayHeaders = infoJson.getAsJsonArray("livePlayHeaders");
+        livePlayHeaders = infoJson.has("livePlayHeaders") && infoJson.get("livePlayHeaders").isJsonArray()
+                ? infoJson.getAsJsonArray("livePlayHeaders") : new JsonArray();
         // 远端站点源
         SourceBean firstSite = null;
         JsonArray sites = infoJson.has("video") ? infoJson.getAsJsonObject("video").getAsJsonArray("sites") : infoJson.get("sites").getAsJsonArray();
@@ -542,132 +543,6 @@ public class ApiConfig {
                 }
             if (mDefaultParse == null)
                 setDefaultParse(parseBeanList.get(0));
-        }
-
-        // takagen99: Check if Live URL is setup in Settings, if no, get from File Config
-        liveChannelGroupList.clear();           //修复从后台切换重复加载频道列表
-        String liveURL = Hawk.get(HawkConfig.LIVE_URL, "");
-        String epgURL  = Hawk.get(HawkConfig.EPG_URL, "");
-
-        String liveURL_final = null;
-        try {
-            if (infoJson.has("lives") && infoJson.get("lives").getAsJsonArray() != null) {
-                JsonObject livesOBJ = infoJson.get("lives").getAsJsonArray().get(0).getAsJsonObject();
-                String lives = livesOBJ.toString();
-                int index = lives.indexOf("proxy://");
-                if (index != -1) {
-                    int endIndex = lives.lastIndexOf("\"");
-                    String url = lives.substring(index, endIndex);
-                    url = DefaultConfig.checkReplaceProxy(url);
-
-                    //clan
-                    String extUrl = Uri.parse(url).getQueryParameter("ext");
-                    if (extUrl != null && !extUrl.isEmpty()) {
-                        String extUrlFix;
-                        if (extUrl.startsWith("http") || extUrl.startsWith("clan://")) {
-                            extUrlFix = extUrl;
-                        } else {
-                            extUrlFix = new String(Base64.decode(extUrl, Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP), "UTF-8");
-                        }
-                        if (extUrlFix.startsWith("clan://")) {
-                            extUrlFix = clanContentFix(clanToAddress(apiUrl), extUrlFix);
-                        }
-
-                        // takagen99: Capture Live URL into Config
-                        System.out.println("Live URL :" + extUrlFix);
-                        putLiveHistory(extUrlFix);
-                        // Overwrite with Live URL from Settings
-                        if (StringUtils.isBlank(liveURL)) {
-                            Hawk.put(HawkConfig.LIVE_URL, extUrlFix);
-                        } else {
-                            extUrlFix = liveURL;
-                        }
-
-                        // Final Live URL
-                        liveURL_final = extUrlFix;
-
-//                    // Encoding the Live URL
-//                    extUrlFix = Base64.encodeToString(extUrlFix.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-//                    url = url.replace(extUrl, extUrlFix);
-                    }
-
-                    // takagen99 : Getting EPG URL from File Config & put into Settings
-                    if (livesOBJ.has("epg")) {
-                        String epg = livesOBJ.get("epg").getAsString();
-                        System.out.println("EPG URL :" + epg);
-                        putEPGHistory(epg);
-                        // Overwrite with EPG URL from Settings
-                        if (StringUtils.isBlank(epgURL)) {
-                            Hawk.put(HawkConfig.EPG_URL, epg);
-                        } else {
-                            Hawk.put(HawkConfig.EPG_URL, epgURL);
-                        }
-                    }
-
-//                // Populate Live Channel Listing
-//                LiveChannelGroup liveChannelGroup = new LiveChannelGroup();
-//                liveChannelGroup.setGroupName(url);
-//                liveChannelGroupList.add(liveChannelGroup);
-
-                } else {
-
-                    // if FongMi Live URL Formatting exists
-                    if (!lives.contains("type")) {
-                        loadLives(infoJson.get("lives").getAsJsonArray());
-                    } else {
-                        JsonObject fengMiLives = infoJson.get("lives").getAsJsonArray().get(0).getAsJsonObject();
-                        Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, DefaultConfig.safeJsonInt(fengMiLives, "playerType", -1));
-                        String type = fengMiLives.get("type").getAsString();
-                        if (type.equals("0")) {
-                            String url = fengMiLives.get("url").getAsString();
-
-                            // takagen99 : Getting EPG URL from File Config & put into Settings
-                            if (fengMiLives.has("epg")) {
-                                String epg = fengMiLives.get("epg").getAsString();
-                                System.out.println("EPG URL :" + epg);
-                                putEPGHistory(epg);
-                                // Overwrite with EPG URL from Settings
-                                if (StringUtils.isBlank(epgURL)) {
-                                    Hawk.put(HawkConfig.EPG_URL, epg);
-                                } else {
-                                    Hawk.put(HawkConfig.EPG_URL, epgURL);
-                                }
-                            }
-
-                            if (url.startsWith("http")) {
-                                // takagen99: Capture Live URL into Settings
-                                System.out.println("Live URL :" + url);
-                                putLiveHistory(url);
-                                // Overwrite with Live URL from Settings
-                                if (StringUtils.isBlank(liveURL)) {
-                                    Hawk.put(HawkConfig.LIVE_URL, url);
-                                } else {
-                                    url = liveURL;
-                                }
-
-                                // Final Live URL
-                                liveURL_final = url;
-
-//                            url = Base64.encodeToString(url.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-                            }
-                        }
-                    }
-                }
-
-                // takagen99: Load Live Channel from settings URL (WIP)
-                if (StringUtils.isBlank(liveURL_final)) {
-                    liveURL_final = liveURL;
-                }
-                liveURL_final = Base64.encodeToString(liveURL_final.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
-                liveURL_final = "http://127.0.0.1:9978/proxy?do=live&type=txt&ext=" + liveURL_final;
-                LiveChannelGroup liveChannelGroup = new LiveChannelGroup();
-                liveChannelGroup.setGroupName(liveURL_final);
-                liveChannelGroupList.add(liveChannelGroup);
-            }
-
-
-        } catch (Throwable th) {
-            th.printStackTrace();
         }
 
         // Video parse rule for host
@@ -779,36 +654,76 @@ public class ApiConfig {
                 ijkCodes.get(0).selected(true);
             }
         }
+        configureLives(apiUrl, infoJson);
     }
 
-    private void putLiveHistory(String url) {
-        if (!url.isEmpty()) {
-            ArrayList<String> liveHistory = Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>());
-            if (!liveHistory.contains(url))
-                liveHistory.add(0, url);
-            if (liveHistory.size() > 20)
-                liveHistory.remove(20);
-            Hawk.put(HawkConfig.LIVE_HISTORY, liveHistory);
+    private void configureLives(String apiUrl, JsonObject config) {
+        liveChannelGroupList.clear();
+        LiveSubscriptions lives = new LiveSubscriptions(resolveFetch(apiUrl)[0], config);
+        inlineLiveGroups = lives.groups;
+        String current = Hawk.get(HawkConfig.LIVE_URL, "").trim();
+        Map<String, JsonObject> sources = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonObject> entry : lives.sources.entrySet()) {
+            String url = entry.getKey();
+            if (url.startsWith("file://")) url = "clan://localhost/" + url.substring(7);
+            if (url.startsWith("clan://")) {
+                if (url.indexOf('/', 7) <= 7) continue;
+                url = clanToAddress(url);
+            }
+            sources.put(url, entry.getValue());
         }
+        if (!sources.isEmpty()) {
+            if (current.isEmpty()) {
+                current = sources.keySet().iterator().next();
+                Hawk.put(HawkConfig.LIVE_URL, current);
+            }
+            mergeLiveHistory(HawkConfig.LIVE_HISTORY, sources.keySet(), current);
+            applyLiveOptions(sources, current);
+        }
+        if (current.isEmpty()) {
+            loadLives(new JsonArray());
+            return;
+        }
+        String ext = Base64.encodeToString(current.getBytes(StandardCharsets.UTF_8), Base64.URL_SAFE | Base64.NO_WRAP);
+        LiveChannelGroup group = new LiveChannelGroup();
+        group.setGroupName("http://127.0.0.1:9978/proxy?do=live&type=txt&ext=" + ext);
+        liveChannelGroupList.add(group);
     }
 
-    public static void putEPGHistory(String url) {
-        if (!url.isEmpty()) {
-            ArrayList<String> epgHistory = Hawk.get(HawkConfig.EPG_HISTORY, new ArrayList<String>());
-            if (!epgHistory.contains(url))
-                epgHistory.add(0, url);
-            if (epgHistory.size() > 20)
-                epgHistory.remove(20);
-            Hawk.put(HawkConfig.EPG_HISTORY, epgHistory);
+    private void applyLiveOptions(Map<String, JsonObject> sources, String current) {
+        JsonObject selected = sources.get(current);
+        String epg = Hawk.get(HawkConfig.EPG_URL, "").trim();
+        if (selected != null) {
+            int player = DefaultConfig.safeJsonInt(selected, "playerType", -1);
+            Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, player >= 0 && player <= 3 ? player : -1);
+            if (epg.isEmpty()) {
+                epg = Depot.string(selected, "epg");
+                if (!epg.isEmpty()) Hawk.put(HawkConfig.EPG_URL, epg);
+            }
         }
+        List<String> guides = new ArrayList<>();
+        for (JsonObject source : sources.values()) {
+            String guide = Depot.string(source, "epg");
+            if (!guide.isEmpty()) guides.add(guide);
+        }
+        if (!guides.isEmpty()) mergeLiveHistory(HawkConfig.EPG_HISTORY, guides, epg);
+    }
+
+    private void mergeLiveHistory(String key, Iterable<String> urls, String current) {
+        ArrayList<String> history = Hawk.get(key, new ArrayList<String>());
+        ArrayList<String> merged = LiveSubscriptions.mergeHistory(history, urls, current);
+        if (!merged.equals(history)) Hawk.put(key, merged);
     }
 
     public void loadLives(JsonArray livesArray) {
         liveChannelGroupList.clear();
+        JsonArray groups = new JsonArray();
+        groups.addAll(livesArray);
+        groups.addAll(inlineLiveGroups);
         int groupIndex = 0;
         int channelIndex = 0;
         int channelNum = 0;
-        for (JsonElement groupElement : livesArray) {
+        for (JsonElement groupElement : groups) {
             LiveChannelGroup liveChannelGroup = new LiveChannelGroup();
             liveChannelGroup.setLiveChannels(new ArrayList<LiveChannelItem>());
             liveChannelGroup.setGroupIndex(groupIndex++);

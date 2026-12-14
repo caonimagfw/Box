@@ -5,9 +5,6 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -876,22 +873,29 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         });
 
-        Spinner address = findViewById(R.id.githubProxyAddress);
-        address.setAdapter(new ArrayAdapter<>(mActivity, R.layout.item_github_proxy, GitHubProxy.ADDRESSES));
-        address.setSelection(GitHubProxy.ADDRESSES.indexOf(GitHubProxy.selectedAddress()));
-        address.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                String selected = GitHubProxy.ADDRESSES.get(position);
-                String previous = GitHubProxy.selectedAddress();
-                if (!previous.equals(selected) && !Hawk.put(HawkConfig.GITHUB_PROXY_URL, selected)) {
-                    address.setSelection(GitHubProxy.ADDRESSES.indexOf(previous));
-                }
-            }
+        TextView address = findViewById(R.id.tvGithubProxyAddress);
+        address.setText(GitHubProxy.selectedAddress());
+        findViewById(R.id.llGithubProxyAddress).setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            int selected = Math.max(GitHubProxy.ADDRESSES.indexOf(GitHubProxy.selectedAddress()), 0);
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
+            SelectDialog<String> dialog = new SelectDialog<>(mActivity);
+            dialog.setTip(getString(R.string.dia_github_proxy));
+            dialog.setAdapter(null, new SelectDialogAdapter.SelectDialogInterface<String>() {
+                @Override
+                public void click(String value, int pos) {
+                    if (Hawk.put(HawkConfig.GITHUB_PROXY_URL, value)) {
+                        address.setText(value);
+                    }
+                    dialog.dismiss();
+                }
+
+                @Override
+                public String getDisplay(String val) {
+                    return val;
+                }
+            }, SelectDialogAdapter.stringDiff, GitHubProxy.ADDRESSES, selected);
+            dialog.show();
         });
     }
 

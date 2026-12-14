@@ -392,7 +392,6 @@ public class FastSearchActivity extends BaseActivity {
             searchAdapterFilter.setNewData(new ArrayList<>());
             allRunCount.set(0);
         }
-        searchExecutorService = Executors.newFixedThreadPool(5);
         List<SourceBean> searchRequestList = new ArrayList<>();
         searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
         SourceBean home = ApiConfig.get().getHomeSourceBean();
@@ -416,6 +415,12 @@ public class FastSearchActivity extends BaseActivity {
             allRunCount.incrementAndGet();
         }
 
+        if (siteKey.isEmpty()) {
+            Toast.makeText(mContext, R.string.search_site, Toast.LENGTH_SHORT).show();
+            showEmpty();
+            return;
+        }
+        searchExecutorService = Executors.newFixedThreadPool(5);
         for (String key : siteKey) {
             searchExecutorService.execute(new Runnable() {
                 @Override

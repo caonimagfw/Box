@@ -261,13 +261,17 @@ public class GridFragment extends BaseLazyFragment {
                             changeView(video.id,false);
                         }
                     } else {
+                        boolean useFastSearch = Hawk.get(HawkConfig.FAST_SEARCH_MODE, false) && enableFastSearch();
                         if (video.id == null || video.id.isEmpty() || video.id.startsWith("msearch:")) {
-                            if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, false) && enableFastSearch()){
+                            if (useFastSearch) {
                                 jumpActivity(FastSearchActivity.class, bundle);
                             }else {
                                 jumpActivity(SearchActivity.class, bundle);
                             }
                         } else {
+                            // Category lists often carry recommendation-only ids the site cannot resolve.
+                            bundle.putBoolean(DetailActivity.EXTRA_SEARCH_ON_EMPTY, true);
+                            bundle.putBoolean(DetailActivity.EXTRA_USE_FAST_SEARCH, useFastSearch);
                             jumpActivity(DetailActivity.class, bundle);
                         }
                     }

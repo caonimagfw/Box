@@ -101,7 +101,8 @@
     <string name="dia_dns">请选择安全DNS</string>
     <string name="github_proxy_on">GitHub 加速：已开启</string>
     <string name="github_proxy_off">GitHub 加速：已关闭</string>
-    <string name="github_proxy_address">GitHub 加速地址</string>
+    <string name="github_proxy_address">加速地址</string>
+    <string name="dia_github_proxy">请选择 GitHub 加速地址</string>
     <string name="dia_buffer_threads">请选择并发缓冲线程数</string>
     <string name="dia_locale">请选择应用语言</string>
     <string name="dia_theme">请选择主题</string>

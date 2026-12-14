@@ -629,9 +629,11 @@ public class SearchActivity extends BaseActivity {
         initCheckedSourcesForSearch();
         initSearchHistory();
         Intent intent = getIntent();
-        if (intent != null && intent.hasExtra("title")) {
-            String title = intent.getStringExtra("title");
-            showLoading();
+        String title = intent == null ? null : intent.getStringExtra("title");
+        if (title != null && !title.trim().isEmpty()) {
+            title = title.trim();
+            etSearch.setText(title);
+            etSearch.setSelection(etSearch.length());
             if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
                 Bundle bundle = new Bundle();
                 bundle.putString("title", title);
@@ -649,6 +651,7 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void showSearchIdle() {
+        showSuccess();
         historyRoot.setVisibility(View.VISIBLE);
         tv_history.setVisibility(View.VISIBLE);
         searchTips.setVisibility(View.VISIBLE);
@@ -971,9 +974,9 @@ public class SearchActivity extends BaseActivity {
             siteKey.add(bean.getKey());
             allRunCount.incrementAndGet();
         }
-        if (siteKey.size() <= 0) {
+        if (siteKey.isEmpty()) {
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
-            //showEmpty();
+            showSearchIdle();
             return;
         }
 
