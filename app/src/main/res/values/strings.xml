@@ -7,6 +7,8 @@
     // Home Page //
     <string name="hm_ok">Load Complete</string>
     <string name="hm_notok">Load Fail</string>
+    <string name="hm_config_refreshed">Config Refreshed</string>
+    <string name="hm_config_refresh_fallback">Refresh failed, using cached config</string>
     <string name="hm_retry">Retry</string>
     <string name="hm_cancel">Cancel</string>
     <string name="hm_exit">Press BACK again to EXIT</string>
@@ -52,6 +54,7 @@
     <string name="mn_config">Configuration Address</string>
     <string name="mn_config_switch">Switch Config</string>
     <string name="dia_config_switch">Select Config</string>
+    <string name="dia_refresh_config">Refresh Current Config</string>
     <string name="mn_home">Source</string>
     <string name="mn_home_show">Show Source</string>
     <string name="mn_home_type">Type</string>

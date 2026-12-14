@@ -53,6 +53,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
     }
 
     private boolean mIsDoubleTapTogglePlayEnabled = true;
+    protected boolean mWindowVisible = true;
 
 
     public BaseController(@NonNull Context context) {
@@ -96,7 +97,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
                 return false;
             }
         });
-        mHandler.post(mRunnable);
+        syncSpeedPolling();
     }
 
     public BaseController(@NonNull Context context, @Nullable AttributeSet attrs) {
@@ -127,13 +128,65 @@ public abstract class BaseController extends BaseVideoController implements Gest
     private final Runnable mRunnable = new Runnable() {
         @Override
         public void run() {
+            if (shouldThrottleHiddenUi() && !isSpeedUiVisible()) {
+                return;
+            }
+            if (mControlWrapper == null) {
+                return;
+            }
             String format = String.format("%.2f", (float) mControlWrapper.getTcpSpeed() / 1024.0 / 1024.0);
-            mSpeedTextTop.setText(format);
-            mSpeedTextTopr.setText(format);
-            mSpeedTextHide.setText(format);
+            if (mSpeedTextTop != null) mSpeedTextTop.setText(format);
+            if (mSpeedTextTopr != null) mSpeedTextTopr.setText(format);
+            if (mSpeedTextHide != null) mSpeedTextHide.setText(format);
             mHandler.postDelayed(this, 1000);
         }
     };
+
+    protected boolean shouldThrottleHiddenUi() {
+        return false;
+    }
+
+    protected boolean isSpeedUiVisible() {
+        return true;
+    }
+
+    protected boolean isBufferingSpeedVisible() {
+        return mSpeedTop != null && mSpeedTop.getVisibility() == VISIBLE;
+    }
+
+    protected boolean isPauseUiVisible() {
+        return mPauseRoot != null && mPauseRoot.getVisibility() == VISIBLE;
+    }
+
+    protected void syncSpeedPolling() {
+        if (mHandler == null) return;
+        mHandler.removeCallbacks(mRunnable);
+        if (!shouldThrottleHiddenUi() || isSpeedUiVisible()) {
+            mHandler.post(mRunnable);
+        }
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        mWindowVisible = getWindowVisibility() == VISIBLE;
+        syncSpeedPolling();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        mWindowVisible = visibility == VISIBLE;
+        syncSpeedPolling();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mRunnable);
+        }
+    }
 
     @Override
     protected void initView() {
@@ -162,9 +215,13 @@ public abstract class BaseController extends BaseVideoController implements Gest
     @Override
     protected void setProgress(int duration, int position) {
         super.setProgress(duration, position);
+        if (shouldThrottleHiddenUi() && !isPauseUiVisible()
+                && (mDialogVideoProgressBar == null || mDialogVideoProgressBar.getVisibility() != VISIBLE)) {
+            return;
+        }
         mPauseTime.setText(PlayerUtils.stringForTime(position) + " / " + PlayerUtils.stringForTime(duration));
         // takagen99 : Update mini bar (via touch)
-        int percent = (int) (((double) position / (double) duration) * 100);
+        int percent = duration > 0 ? (int) (((double) position / (double) duration) * 100) : 0;
         mDialogVideoProgressBar.setProgress(percent);
         mDialogVideoPauseBar.setProgress(percent);
     }
@@ -210,6 +267,7 @@ public abstract class BaseController extends BaseVideoController implements Gest
                 mSpeedTop.setVisibility(GONE);
                 break;
         }
+        syncSpeedPolling();
     }
 
     /**

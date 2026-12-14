@@ -129,6 +129,7 @@ public class VodController extends BaseController {
                                 .setListener(null);
 
                         mBottomRoot.setVisibility(VISIBLE);
+                        mControlsVisible = true;
                         mBottomRoot.setAlpha(0.0f);
                         mBottomRoot.setTranslationY(mBottomRoot.getHeight() / 2);
                         mBottomRoot.animate()
@@ -139,6 +140,8 @@ public class VodController extends BaseController {
                                 .setListener(null);
                         mBottomRoot.requestFocus();
                         mHandler.postDelayed(mUpdateLayout, 255);   // Workaround Fix : SurfaceView
+                        syncClockPolling();
+                        syncSpeedPolling();
 
                         // takagen99: Check if Touch Screen, show back button
                         if (((BaseActivity) mActivity).supportsTouch()) {
@@ -186,6 +189,9 @@ public class VodController extends BaseController {
 //                        }, 450);
 
                         // takagen99 : Revamp Show & Hide Logic with alpha
+                        mControlsVisible = false;
+                        syncClockPolling();
+                        syncSpeedPolling();
                         mTopRoot.animate()
                                 .translationY(-mTopRoot.getHeight() / 2)
                                 .alpha(0.0f)
@@ -197,6 +203,7 @@ public class VodController extends BaseController {
                                         super.onAnimationEnd(animation);
                                         mTopRoot.setVisibility(View.GONE);
                                         mTopRoot.clearAnimation();
+                                        syncSpeedPolling();
                                     }
                                 });
 
@@ -211,6 +218,7 @@ public class VodController extends BaseController {
                                         super.onAnimationEnd(animation);
                                         mBottomRoot.setVisibility(View.GONE);
                                         mBottomRoot.clearAnimation();
+                                        syncClockPolling();
                                     }
                                 });
                         mDanmuSetting.setVisibility(GONE);
@@ -322,13 +330,59 @@ public class VodController extends BaseController {
     TvRecyclerView mGridView;
 
     // takagen99 : To get system time
+    private boolean mControlsVisible = false;
+    private final SimpleDateFormat mClockFormat = new SimpleDateFormat("HH:mm:ss", Locale.ENGLISH);
+
+    static boolean shouldPollClock(boolean windowVisible, boolean controlsVisible,
+                                   boolean screenDisplayVisible, boolean paused) {
+        return windowVisible && (controlsVisible || screenDisplayVisible || paused);
+    }
+
+    static boolean shouldPollSpeed(boolean windowVisible, boolean controlsVisible,
+                                   boolean screenDisplayVisible, boolean bufferingVisible) {
+        return windowVisible && (controlsVisible || screenDisplayVisible || bufferingVisible);
+    }
+
+    @Override
+    protected boolean shouldThrottleHiddenUi() {
+        return true;
+    }
+
+    private boolean isScreenDisplayVisible() {
+        return mTopRoot2 != null && mTopRoot2.getVisibility() == VISIBLE;
+    }
+
+    private boolean isClockUiVisible() {
+        return shouldPollClock(mWindowVisible, mControlsVisible || isBottomVisible(), isScreenDisplayVisible(), isPaused);
+    }
+
+    @Override
+    protected boolean isSpeedUiVisible() {
+        return shouldPollSpeed(mWindowVisible, mControlsVisible || isBottomVisible(),
+                isScreenDisplayVisible(), isBufferingSpeedVisible());
+    }
+
+    void syncClockPolling() {
+        if (mHandler == null) return;
+        mHandler.removeCallbacks(mTimeRunnable);
+        if (isClockUiVisible()) {
+            mHandler.post(mTimeRunnable);
+        }
+    }
+
     private final Runnable mTimeRunnable = new Runnable() {
         @Override
         public void run() {
-            Date date = new Date();
-            SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.ENGLISH);
-            mPlayPauseTime.setText(timeFormat.format(date));
-            mTime.setText(timeFormat.format(date));
+            if (!isClockUiVisible()) {
+                return;
+            }
+            String formatted = mClockFormat.format(new Date());
+            if (mPlayPauseTime != null && isScreenDisplayVisible()) {
+                mPlayPauseTime.setText(formatted);
+            }
+            if (mTime != null && (mControlsVisible || isBottomVisible())) {
+                mTime.setText(formatted);
+            }
             mHandler.postDelayed(this, 1000);
         }
     };
@@ -344,6 +398,18 @@ public class VodController extends BaseController {
         mLockView.setVisibility(ScreenUtils.isTv(getContext()) ? INVISIBLE : VISIBLE);
         mHandler.removeCallbacks(lockRunnable);
         mHandler.postDelayed(lockRunnable, 3000);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        syncClockPolling();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        syncClockPolling();
     }
 
     @Override
@@ -478,7 +544,8 @@ public class VodController extends BaseController {
         mPlayPauseTime.post(new Runnable() {
             @Override
             public void run() {
-                mHandler.post(mTimeRunnable);
+                syncClockPolling();
+                syncSpeedPolling();
             }
         });
 
@@ -1001,6 +1068,8 @@ public class VodController extends BaseController {
             public void onClick(View view) {
                 mTopRoot2.setVisibility(mTopRoot2.getVisibility() == VISIBLE ? GONE : VISIBLE);
                 Hawk.put(HawkConfig.SCREEN_DISPLAY, mTopRoot2.getVisibility());
+                syncClockPolling();
+                syncSpeedPolling();
                 hideBottom();
                 //Toast.makeText(getContext(), "点击显示网速 播放进度 时间", Toast.LENGTH_SHORT).show();
             }
@@ -1155,16 +1224,17 @@ public class VodController extends BaseController {
                 mControlWrapper.seekTo((int) skipTo);
             }
         }
+        // Skip hidden progress/finish-time UI work while keeping end-skip and ad-skip active.
+        if (!mControlsVisible && !isBottomVisible() && !isScreenDisplayVisible() && !isPaused) {
+            return;
+        }
         // takagen99 : Calculate finish time
         long TimeRemaining = mControlWrapper.getDuration() - mControlWrapper.getCurrentPosition();
-        Calendar date = Calendar.getInstance();
-        long t = date.getTimeInMillis();
-        Date afterAdd = new Date(t + TimeRemaining);
-        SimpleDateFormat timeEnd = new SimpleDateFormat("HH:mm:ss", Locale.ENGLISH);
+        Date afterAdd = new Date(System.currentTimeMillis() + TimeRemaining);
         if (isPaused) {
-            mTimeEnd.setText(getContext().getString(R.string.vod_remaining_time) + " " + PlayerUtils.stringForTime((int) TimeRemaining) + " | " + getContext().getString(R.string.vod_ends_at) + " " + timeEnd.format(afterAdd));
+            mTimeEnd.setText(getContext().getString(R.string.vod_remaining_time) + " " + PlayerUtils.stringForTime((int) TimeRemaining) + " | " + getContext().getString(R.string.vod_ends_at) + " " + mClockFormat.format(afterAdd));
         } else {
-            mTimeEnd.setText(getContext().getString(R.string.vod_ends_at) + " " + timeEnd.format(afterAdd));
+            mTimeEnd.setText(getContext().getString(R.string.vod_ends_at) + " " + mClockFormat.format(afterAdd));
         }
         mCurrentTime.setText(PlayerUtils.stringForTimeVod(position));
         mTotalTime.setText(PlayerUtils.stringForTimeVod(duration));
@@ -1305,16 +1375,17 @@ public class VodController extends BaseController {
                 listener.playNext(true);
                 break;
         }
+        syncClockPolling();
+        syncSpeedPolling();
     }
 
     boolean isBottomVisible() {
-        return mBottomRoot.getVisibility() == VISIBLE;
+        return mBottomRoot != null && mBottomRoot.getVisibility() == VISIBLE;
     }
 
     void showBottom() {
         mHandler.removeMessages(1003);
         mHandler.sendEmptyMessage(1002);
-        mHandler.post(mTimeRunnable);
         mHandler.postDelayed(mHideBottomRunnable, 8000);
     }
 
