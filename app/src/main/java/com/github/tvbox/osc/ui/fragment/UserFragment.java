@@ -154,17 +154,21 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         homeHotVodAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
-                if (ApiConfig.get().getSourceBeanList().isEmpty())
-                    return;
-                Movie.Video vod = ((Movie.Video) adapter.getItem(position));
+                Movie.Video vod = (Movie.Video) adapter.getItem(position);
+                if (vod == null) return;
 
-                // takagen99: CHeck if in Delete Mode
-                if ((vod.id != null && !vod.id.isEmpty()) && (Hawk.get(HawkConfig.HOME_REC, 0) == 2) && HawkConfig.hotVodDelete) {
+                boolean history = Hawk.get(HawkConfig.HOME_REC, 0) == 2;
+                if (!history || vod.id == null || vod.id.isEmpty()) {
+                    searchRecommendation(vod.name);
+                    return;
+                }
+                if (ApiConfig.get().getSourceBeanList().isEmpty()) return;
+                if (HawkConfig.hotVodDelete) {
                     homeHotVodAdapter.remove(position);
                     VodInfo vodInfo = RoomDataManger.getVodInfo(vod.sourceKey, vod.id);
                     RoomDataManger.deleteVodRecord(vod.sourceKey, vodInfo);
                     Toast.makeText(mContext, getString(R.string.hm_hist_del), Toast.LENGTH_SHORT).show();
-                } else if (vod.id != null && !vod.id.isEmpty()) {
+                } else {
                     Bundle bundle = new Bundle();
                     bundle.putString("id", vod.id);
                     bundle.putString("sourceKey", vod.sourceKey);
@@ -174,16 +178,6 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                     } else {
                         jumpActivity(DetailActivity.class, bundle);
                     }
-                } else {
-                    Intent newIntent;
-                    if(Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)){
-                        newIntent = new Intent(mContext, FastSearchActivity.class);
-                    }else {
-                        newIntent = new Intent(mContext, SearchActivity.class);
-                    }
-                    newIntent.putExtra("title", vod.name);
-                    newIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    mActivity.startActivity(newIntent);
                 }
             }
         });
@@ -263,6 +257,18 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             tvHotListForGrid.setVisibility(View.GONE);
             tvHotListForLine.setVisibility(View.VISIBLE);
         }
+    }
+
+    private void searchRecommendation(String name) {
+        String title = name == null ? "" : name.trim();
+        if (title.isEmpty()) {
+            jumpActivity(SearchActivity.class);
+            return;
+        }
+        Bundle bundle = new Bundle();
+        bundle.putString("title", title);
+        jumpActivity(Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)
+                ? FastSearchActivity.class : SearchActivity.class, bundle);
     }
 
     private void initHomeHotVod(HomeHotVodAdapter adapter) {
