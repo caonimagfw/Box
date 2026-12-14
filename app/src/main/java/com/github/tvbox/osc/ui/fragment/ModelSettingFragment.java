@@ -5,6 +5,9 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,6 +35,7 @@ import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
 import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.GitHubProxy;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.OkGoHelper;
@@ -148,6 +152,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         int dohIdx = Hawk.get(HawkConfig.DOH_URL, 0);
         if (dohIdx < 0 || dohIdx >= OkGoHelper.dnsHttpsList.size()) dohIdx = 0;
         tvDns.setText(OkGoHelper.dnsHttpsList.get(dohIdx));
+        bindGitHubProxy();
         tvHomeDefaultShow = findViewById(R.id.tvHomeDefaultShow);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.HOME_DEFAULT_SHOW, false) ? "开启" : "关闭");
 
@@ -857,6 +862,37 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         };
 
+    }
+
+    private void bindGitHubProxy() {
+        TextView toggle = findViewById(R.id.tvGithubProxyEnabled);
+        toggle.setText(Hawk.get(HawkConfig.GITHUB_PROXY_ENABLED, false)
+                ? R.string.github_proxy_on : R.string.github_proxy_off);
+        toggle.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            boolean enabled = !Hawk.get(HawkConfig.GITHUB_PROXY_ENABLED, false);
+            if (Hawk.put(HawkConfig.GITHUB_PROXY_ENABLED, enabled)) {
+                toggle.setText(enabled ? R.string.github_proxy_on : R.string.github_proxy_off);
+            }
+        });
+
+        Spinner address = findViewById(R.id.githubProxyAddress);
+        address.setAdapter(new ArrayAdapter<>(mActivity, R.layout.item_github_proxy, GitHubProxy.ADDRESSES));
+        address.setSelection(GitHubProxy.ADDRESSES.indexOf(GitHubProxy.selectedAddress()));
+        address.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                String selected = GitHubProxy.ADDRESSES.get(position);
+                String previous = GitHubProxy.selectedAddress();
+                if (!previous.equals(selected) && !Hawk.put(HawkConfig.GITHUB_PROXY_URL, selected)) {
+                    address.setSelection(GitHubProxy.ADDRESSES.indexOf(previous));
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
     }
 
     private void refreshConfigSwitch() {

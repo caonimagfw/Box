@@ -7,6 +7,7 @@ import androidx.collection.ArrayMap;
 import com.github.tvbox.osc.bean.Doh;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Util;
+import com.github.tvbox.osc.util.GitHubProxy;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.google.common.net.HttpHeaders;
 
@@ -133,6 +134,7 @@ public class OkHttp {
 
     private static OkHttpClient.Builder getBuilder() {
         OkHttpClient.Builder builder = new OkHttpClient.Builder().addInterceptor(new OkhttpInterceptor()).connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).dns(dns()).hostnameVerifier(SSLCompat.VERIFIER).sslSocketFactory(new SSLCompat(), SSLCompat.TM);
+        builder.addInterceptor(new GitHubProxy());
         builder.proxySelector(selector());
         return builder;
     }
