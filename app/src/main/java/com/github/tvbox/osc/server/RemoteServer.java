@@ -151,7 +151,7 @@ public class RemoteServer extends NanoHTTPD {
                     String json = ConfigTransfer.exportCurrentJson();
                     String dateStr = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
                     Response resp = createJSONResponse(NanoHTTPD.Response.Status.OK, json);
-                    resp.addHeader("Content-Disposition", "attachment; filename=\"yingshicang2026-config-" + dateStr + ".json\"");
+                    resp.addHeader("Content-Disposition", "attachment; filename=\"brio-config-" + dateStr + ".json\"");
                     return resp;
                 }
                 if (fileName.equals("/media")) {

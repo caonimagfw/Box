@@ -129,14 +129,14 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yingshicang2026-${{ steps.meta.outputs.safe_ref }}-${{ inputs.abi }}-${{ inputs.mode }}-${{ inputs.build_type }}
+          name: brio-${{ steps.meta.outputs.safe_ref }}-${{ inputs.abi }}-${{ inputs.mode }}-${{ inputs.build_type }}
           path: ${{ github.workspace }}/dist/*.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: yingshicang2026-${{ steps.meta.outputs.safe_ref }}-${{ github.run_number }}
-          name: 影视藏2026 ${{ steps.meta.outputs.raw_ref }} #${{ github.run_number }}
+          tag_name: brio-${{ steps.meta.outputs.safe_ref }}-${{ github.run_number }}
+          name: BRIO ${{ steps.meta.outputs.raw_ref }} #${{ github.run_number }}
           prerelease: ${{ steps.meta.outputs.is_prerelease }}
           files: ${{ github.workspace }}/dist/*.apk
           body: |

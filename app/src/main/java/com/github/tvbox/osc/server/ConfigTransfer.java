@@ -26,7 +26,9 @@ import java.util.Set;
  * Validation logic is pure Java (Gson only) so it runs in plain JVM unit tests.
  */
 public class ConfigTransfer {
-    public static final String APP_ID = "yingshicang2026";
+    public static final String APP_ID = "brio";
+    // Backups exported before the rename must stay importable.
+    private static final String LEGACY_APP_ID = "yingshicang2026";
     public static final int SCHEMA_VERSION = 1;
 
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -144,7 +146,7 @@ public class ConfigTransfer {
         }
 
         JsonElement appEl = root.get("app");
-        if (appEl == null || !appEl.isJsonPrimitive() || !APP_ID.equals(appEl.getAsString())) {
+        if (appEl == null || !appEl.isJsonPrimitive() || !isSupportedAppId(appEl.getAsString())) {
             errors.add("app 字段不匹配，期望为 " + APP_ID);
         }
 
@@ -282,5 +284,9 @@ public class ConfigTransfer {
             Hawk.put(entry.getKey(), entry.getValue());
         }
         return res;
+    }
+
+    private static boolean isSupportedAppId(String appId) {
+        return APP_ID.equals(appId) || LEGACY_APP_ID.equals(appId);
     }
 }
