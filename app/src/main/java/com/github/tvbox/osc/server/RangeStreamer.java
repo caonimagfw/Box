@@ -10,7 +10,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -20,6 +22,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import fi.iki.elonen.NanoHTTPD;
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -280,6 +283,7 @@ public class RangeStreamer {
         private SlabPool.SlabBuffer currentBuf = null;
         private InputStream currentStream = null;
         private volatile boolean streamClosed = false;
+        private final Set<Call> activeCalls = Collections.newSetFromMap(new ConcurrentHashMap<Call, Boolean>());
 
         ConcurrentRangeInputStream(long start, long end) {
             this.rangeEnd = end;
@@ -305,36 +309,46 @@ public class RangeStreamer {
         }
 
         private SlabPool.SlabBuffer downloadChunk(long start, long end) throws IOException {
+            final long expectedLength = end - start + 1L;
+            IOException lastFailure = null;
             for (int attempt = 0; attempt < 2; attempt++) {
                 if (streamClosed || closed) return null;
                 List<byte[]> slabs = new ArrayList<>();
                 Response resp = null;
+                Call call = null;
                 try {
                     OkHttpClient client = OkGoHelper.getDefaultClient();
                     Request req = buildBaseRequest(url)
                             .header("Range", "bytes=" + start + "-" + end)
                             .build();
-                    resp = client.newCall(req).execute();
-                    if (!resp.isSuccessful() || resp.body() == null) {
+                    call = client.newCall(req);
+                    activeCalls.add(call);
+                    if (streamClosed || closed) return null;
+                    resp = call.execute();
+                    // A 200 means the upstream ignored Range and would stream the whole file into the pool.
+                    if (resp.code() != 206 || resp.body() == null) {
+                        lastFailure = new IOException("Unexpected HTTP " + resp.code());
                         continue;
                     }
                     InputStream is = resp.body().byteStream();
                     byte[] ioBuf = new byte[IO_BUF_SIZE];
-                    int total = 0;
+                    long total = 0;
                     byte[] curSlab = null;
                     int curOffset = 0;
                     int read;
                     while ((read = is.read(ioBuf)) != -1) {
                         if (streamClosed || closed) {
-                            slabPool.releaseAll(slabs);
                             return null;
+                        }
+                        total += read;
+                        if (total > expectedLength) {
+                            throw new IOException("Upstream returned more than requested");
                         }
                         int srcPos = 0;
                         while (srcPos < read) {
                             if (curSlab == null || curOffset >= curSlab.length) {
                                 curSlab = slabPool.acquire(10000);
                                 if (curSlab == null) {
-                                    slabPool.releaseAll(slabs);
                                     throw new IOException("SlabPool exhausted");
                                 }
                                 slabs.add(curSlab);
@@ -344,20 +358,26 @@ public class RangeStreamer {
                             System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
                             curOffset += copy;
                             srcPos += copy;
-                            total += copy;
                         }
                     }
-                    return new SlabPool.SlabBuffer(slabPool, slabs, total);
-                } catch (Throwable t) {
-                    slabPool.releaseAll(slabs);
-                    if (attempt == 1) {
-                        throw new IOException("Chunk " + start + "-" + end + " failed: " + t.getMessage(), t);
+                    // The response advertises a fixed length, so a short chunk would corrupt everything after it.
+                    if (total != expectedLength) {
+                        throw new IOException("Short chunk " + total + "/" + expectedLength);
                     }
+                    SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(slabPool, slabs, (int) total);
+                    slabs = null;
+                    return buffer;
+                } catch (Throwable t) {
+                    if (streamClosed || closed) return null;
+                    lastFailure = new IOException("Chunk " + start + "-" + end + " failed: " + t.getMessage(), t);
                 } finally {
+                    if (slabs != null) slabPool.releaseAll(slabs);
+                    if (call != null) activeCalls.remove(call);
                     if (resp != null) resp.close();
                 }
             }
-            return null;
+            // Never report a failed chunk as end-of-stream; the player must see an error and retry.
+            throw lastFailure != null ? lastFailure : new IOException("Chunk " + start + "-" + end + " failed");
         }
 
         private boolean advanceChunk() throws IOException {
@@ -436,6 +456,9 @@ public class RangeStreamer {
                 } else {
                     f.cancel(true);
                 }
+            }
+            for (Call call : activeCalls) {
+                call.cancel();
             }
             pool.shutdownNow();
         }

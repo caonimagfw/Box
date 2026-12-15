@@ -911,6 +911,9 @@ public class LivePlayActivity extends BaseActivity {
             return true;
         }
         if (mVideoView == null) return true;
+        if (!changeSource && (liveChannelIndex < 0 || liveChannelIndex >= getLiveChannels(channelGroupIndex).size())) {
+            return true;
+        }
         mVideoView.release();
         if (!changeSource) {
             currentChannelGroupIndex = channelGroupIndex;
@@ -1141,8 +1144,9 @@ public class LivePlayActivity extends BaseActivity {
     private final Runnable mConnectTimeoutChangeSourceRun = new Runnable() {
         @Override
         public void run() {
+            if (currentLiveChannelItem == null) return;
             currentLiveChangeSourceTimes++;
-            if (currentLiveChannelItem.getSourceNum() == currentLiveChangeSourceTimes) {
+            if (currentLiveChangeSourceTimes >= currentLiveChannelItem.getSourceNum()) {
                 currentLiveChangeSourceTimes = 0;
                 Integer[] groupChannelIndex = getNextChannel(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? -1 : 1);
                 playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
@@ -2007,41 +2011,36 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private Integer[] getNextChannel(int direction) {
+        int step = direction > 0 ? 1 : -1;
         int channelGroupIndex = currentChannelGroupIndex;
-        int liveChannelIndex = currentLiveChannelIndex;
+        int liveChannelIndex = currentLiveChannelIndex + step;
+        int groupSize = getLiveChannels(channelGroupIndex).size();
 
-        //跨选分组模式下跳过加密频道分组（遥控器上下键换台/超时换源）
-        if (direction > 0) {
-            liveChannelIndex++;
-            if (liveChannelIndex >= getLiveChannels(channelGroupIndex).size()) {
-                liveChannelIndex = 0;
-                if (Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false)) {
-                    do {
-                        channelGroupIndex++;
-                        if (channelGroupIndex >= liveChannelGroupList.size())
-                            channelGroupIndex = 0;
-                    } while (!liveChannelGroupList.get(channelGroupIndex).getGroupPassword().isEmpty() || channelGroupIndex == currentChannelGroupIndex);
-                }
+        boolean isOverflow = step > 0 ? liveChannelIndex >= groupSize : liveChannelIndex < 0;
+        if (isOverflow) {
+            if (Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false)) {
+                channelGroupIndex = findOtherUsableGroup(channelGroupIndex, step);
             }
-        } else {
-            liveChannelIndex--;
-            if (liveChannelIndex < 0) {
-                if (Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false)) {
-                    do {
-                        channelGroupIndex--;
-                        if (channelGroupIndex < 0)
-                            channelGroupIndex = liveChannelGroupList.size() - 1;
-                    } while (!liveChannelGroupList.get(channelGroupIndex).getGroupPassword().isEmpty() || channelGroupIndex == currentChannelGroupIndex);
-                }
-                liveChannelIndex = getLiveChannels(channelGroupIndex).size() - 1;
+            int size = getLiveChannels(channelGroupIndex).size();
+            liveChannelIndex = step > 0 ? 0 : Math.max(size - 1, 0);
+        }
+        return new Integer[]{channelGroupIndex, liveChannelIndex};
+    }
+
+    /**
+     * Visits each other group at most once; locked and empty groups are skipped.
+     * Returns the starting group when no other group can be played.
+     */
+    private int findOtherUsableGroup(int fromGroup, int step) {
+        int count = liveChannelGroupList.size();
+        for (int offset = 1; offset < count; offset++) {
+            int candidate = ((fromGroup + step * offset) % count + count) % count;
+            LiveChannelGroup group = liveChannelGroupList.get(candidate);
+            if (group.getGroupPassword().isEmpty() && !group.getLiveChannels().isEmpty()) {
+                return candidate;
             }
         }
-
-        Integer[] groupChannelIndex = new Integer[2];
-        groupChannelIndex[0] = channelGroupIndex;
-        groupChannelIndex[1] = liveChannelIndex;
-
-        return groupChannelIndex;
+        return fromGroup;
     }
 
     private int getFirstNoPasswordChannelGroup() {

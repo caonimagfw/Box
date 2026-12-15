@@ -29,6 +29,14 @@ public class RefreshEvent {
     public static final int TYPE_SET_DANMU_SETTINGS = 18;
     public int type;
     public Object obj;
+    /** Search round that produced this event; only meaningful for TYPE_SEARCH_RESULT. */
+    public int session;
+
+    public RefreshEvent(int type, Object obj, int session) {
+        this.type = type;
+        this.obj = obj;
+        this.session = session;
+    }
 
     public RefreshEvent(int type) {
         this.type = type;

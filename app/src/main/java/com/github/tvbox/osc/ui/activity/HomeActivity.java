@@ -271,30 +271,32 @@ public class HomeActivity extends BaseActivity {
             @Override
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
-                File dir = getCacheDir();
-                FileUtils.recursiveDelete(dir);
-                dir = getExternalCacheDir();
-                FileUtils.recursiveDelete(dir);
-                Toast.makeText(HomeActivity.this, getString(R.string.hm_cache_del), Toast.LENGTH_SHORT).show();
-                if(dataInitOk && jarInitOk){
-                    String cspCachePath = FileUtils.getFilePath()+"/csp/";
-                    String jar=ApiConfig.get().getHomeSourceBean().getJar();
-                    String jarUrl=!jar.isEmpty()?jar:ApiConfig.get().getSpider();
-                    File cspCacheDir = new File(cspCachePath + MD5.string2MD5(jarUrl)+".jar");
-                    if (!cspCacheDir.exists()){
-                        reloadHome();
-                        return;
-                    }
-                    new Thread(() -> {
-                        try {
-                            FileUtils.deleteFile(cspCacheDir);
-                            ApiConfig.get().clearJarLoader();
-                            reloadHome();
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                        }
-                    }).start();
+                File cacheDir = getCacheDir();
+                File externalCacheDir = getExternalCacheDir();
+                boolean canReloadHome = dataInitOk && jarInitOk;
+                File cspJar = null;
+                if (canReloadHome) {
+                    String jar = ApiConfig.get().getHomeSourceBean().getJar();
+                    String jarUrl = !jar.isEmpty() ? jar : ApiConfig.get().getSpider();
+                    cspJar = new File(FileUtils.getFilePath() + "/csp/" + MD5.string2MD5(jarUrl) + ".jar");
                 }
+                File cspJarToDelete = cspJar;
+                // Recursive deletes can take seconds on slow TV storage; keep them off the UI thread.
+                new Thread(() -> {
+                    try {
+                        FileUtils.recursiveDelete(cacheDir);
+                        FileUtils.recursiveDelete(externalCacheDir);
+                        runOnUiThread(() -> Toast.makeText(HomeActivity.this, getString(R.string.hm_cache_del), Toast.LENGTH_SHORT).show());
+                        if (!canReloadHome) return;
+                        if (cspJarToDelete.exists()) {
+                            FileUtils.deleteFile(cspJarToDelete);
+                            ApiConfig.get().clearJarLoader();
+                        }
+                        reloadHome();
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    }
+                }, "ClearCache").start();
             }
         });
         tvName.setOnLongClickListener(new View.OnLongClickListener() {

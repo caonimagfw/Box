@@ -909,6 +909,7 @@ public class SearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
+            if (event.session != searchSession) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -932,8 +933,11 @@ public class SearchActivity extends BaseActivity {
     }
 
     private AtomicInteger allRunCount = new AtomicInteger(0);
+    private volatile int searchSession = 0;
 
     private void searchResult() {
+        final int session = SourceViewModel.nextSearchSession();
+        searchSession = session;
         try {
             sourceViewModel.initExecutor();
         } catch (Throwable th) {
@@ -984,7 +988,7 @@ public class SearchActivity extends BaseActivity {
             sourceViewModel.execute(new Runnable() {
                 @Override
                 public void run() {
-                    sourceViewModel.getSearch(key, searchTitle);
+                    sourceViewModel.getSearch(key, searchTitle, session);
                 }
             });
         }
@@ -1019,7 +1023,7 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void cancel() {
-        OkGo.getInstance().cancelTag("search");
+        OkGo.getInstance().cancelTag(SourceViewModel.searchTag(searchSession));
     }
 
     private void cancelHotBoards() {
