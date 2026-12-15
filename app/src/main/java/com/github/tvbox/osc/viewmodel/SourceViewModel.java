@@ -35,6 +35,7 @@ import com.google.gson.reflect.TypeToken;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.AbsCallback;
 import com.lzy.okgo.model.Response;
+import com.lzy.okgo.request.GetRequest;
 import com.orhanobut.hawk.Hawk;
 import com.thoughtworks.xstream.XStream;
 import com.thoughtworks.xstream.io.xml.DomDriver;
@@ -47,6 +48,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +61,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * @author pj567
@@ -113,12 +116,17 @@ public class SourceViewModel extends ViewModel {
     public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
 
     //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
-    private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
+    // Access-ordered LinkedHashMap mutates on get(), so every call must be synchronized.
+    private static final Map<String, AbsSortXml> sortCache = Collections.synchronizedMap(new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Entry<String, AbsSortXml> eldest) {
             return size() > 5;
         }
-    };
+    });
+
+    public static void clearSortCache() {
+        sortCache.clear();
+    }
     // homeContent
     public void getSort(final String sourceKey) {
         LOG.i("echo--getSort-start");
@@ -140,6 +148,10 @@ public class SourceViewModel extends ViewModel {
         }
 
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
+        if (sourceBean == null) {
+            sortResult.postValue(null);
+            return;
+        }
         final int type = sourceBean.getType();
         if (type == 3) {
             Runnable waitResponse = new Runnable() {
@@ -311,12 +323,23 @@ public class SourceViewModel extends ViewModel {
             spThreadPool.execute(new Runnable() {
                 @Override
                 public void run() {
+                    // A hung spider must not block the shared single-thread pool forever.
+                    ExecutorService executor = Executors.newSingleThreadExecutor();
+                    Future<String> future = executor.submit(new Callable<String>() {
+                        @Override
+                        public String call() throws Exception {
+                            Spider sp = ApiConfig.get().getCSP(homeSourceBean);
+                            return sp.categoryContent(sortData.id, page + "", true, sortData.filterSelect);
+                        }
+                    });
                     try {
-                        Spider sp = ApiConfig.get().getCSP(homeSourceBean);
-                        json(listResult, sp.categoryContent(sortData.id, page + "", true, sortData.filterSelect), homeSourceBean.getKey());
+                        json(listResult, future.get(20, TimeUnit.SECONDS), homeSourceBean.getKey());
                     } catch (Throwable th) {
+                        future.cancel(true);
                         th.printStackTrace();
                         listResult.postValue(null);
+                    } finally {
+                        executor.shutdown();
                     }
                 }
             });
@@ -596,101 +619,102 @@ public class SourceViewModel extends ViewModel {
         }
     }
 
+    private static final AtomicInteger searchSessionCounter = new AtomicInteger();
+
+    /** Every search round gets its own id so late results of an older round can be dropped. */
+    public static int nextSearchSession() {
+        return searchSessionCounter.incrementAndGet();
+    }
+
+    public static String searchTag(int session) {
+        return "search_" + session;
+    }
+
     // searchContent
-    public void getSearch(String sourceKey, String wd) {
+    public void getSearch(String sourceKey, String wd, int session) {
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
+        if (sourceBean == null) {
+            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, session));
+            return;
+        }
         int type = sourceBean.getType();
         if (type == 3) {
+            String search = "";
             try {
-                Spider sp = ApiConfig.get().getCSP(sourceBean);
-                String search = sp.searchContent(wd, false);
-                if (!TextUtils.isEmpty(search)) {
-                    json(searchResult, search, sourceBean.getKey());
-                } else {
-                    json(searchResult, "", sourceBean.getKey());
-                }
+                search = searchSpiderWithTimeout(sourceBean, wd, false);
             } catch (Throwable th) {
                 th.printStackTrace();
-                json(searchResult, "", sourceBean.getKey());
             }
-        } else if (type == 0 || type == 1) {
-            OkGo.<String>get(sourceBean.getApi())
-                    .params("wd", wd)
-                    .params(type == 1 ? "ac" : null, type == 1 ? "detail" : null)
-                    .tag("search")
-                    .execute(new AbsCallback<String>() {
-                        @Override
-                        public String convertResponse(okhttp3.Response response) throws Throwable {
-                            if (response.body() != null) {
-                                return response.body().string();
-                            } else {
-                                throw new IllegalStateException("网络请求错误");
-                            }
-                        }
+            json(searchResult, TextUtils.isEmpty(search) ? "" : search, sourceBean.getKey(), session);
+            return;
+        }
+        if (type != 0 && type != 1 && type != 4) {
+            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, session));
+            return;
+        }
+        GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
+                .params("wd", wd)
+                .tag(searchTag(session));
+        if (type == 4) {
+            request.params("ac", "detail").params("quick", "false");
+        } else if (type == 1) {
+            request.params("ac", "detail");
+        }
+        request.execute(new AbsCallback<String>() {
+            @Override
+            public String convertResponse(okhttp3.Response response) throws Throwable {
+                if (response.body() == null) {
+                    throw new IllegalStateException("网络请求错误");
+                }
+                String body = response.body().string();
+                // Parsing here keeps the heavy XStream/Gson work off the main thread.
+                if (type == 0) {
+                    xml(searchResult, body, sourceBean.getKey(), session);
+                } else {
+                    json(searchResult, body, sourceBean.getKey(), session);
+                }
+                return body;
+            }
 
-                        @Override
-                        public void onSuccess(Response<String> response) {
-                            if (type == 0) {
-                                String xml = response.body();
-                                xml(searchResult, xml, sourceBean.getKey());
-                            } else {
-                                String json = response.body();
-                                json(searchResult, json, sourceBean.getKey());
-                            }
-                        }
+            @Override
+            public void onSuccess(Response<String> response) {
+                // Result already delivered by convertResponse.
+            }
 
-                        @Override
-                        public void onError(Response<String> response) {
-                            super.onError(response);
-                            // searchResult.postValue(null);
-                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
-                        }
-                    });
-        } else if (type == 4) {
-            OkGo.<String>get(sourceBean.getApi())
-                    .params("wd", wd)
-                    .params("ac", "detail")
-                    .params("quick", "false")
-                    .tag("search")
-                    .execute(new AbsCallback<String>() {
-                        @Override
-                        public String convertResponse(okhttp3.Response response) throws Throwable {
-                            if (response.body() != null) {
-                                return response.body().string();
-                            } else {
-                                throw new IllegalStateException("网络请求错误");
-                            }
-                        }
+            @Override
+            public void onError(Response<String> response) {
+                super.onError(response);
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, session));
+            }
+        });
+    }
 
-                        @Override
-                        public void onSuccess(Response<String> response) {
-                            String json = response.body();
-                            LOG.i(json);
-                            json(searchResult, json, sourceBean.getKey());
-                        }
-
-                        @Override
-                        public void onError(Response<String> response) {
-                            super.onError(response);
-                            // searchResult.postValue(null);
-                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
-                        }
-                    });
-        } else {
-            searchResult.postValue(null);
+    /** A broken spider must not occupy a search worker thread forever. */
+    private String searchSpiderWithTimeout(SourceBean sourceBean, String wd, boolean quick) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<String> future = executor.submit(() -> ApiConfig.get().getCSP(sourceBean).searchContent(wd, quick));
+        try {
+            return future.get(15, TimeUnit.SECONDS);
+        } finally {
+            future.cancel(true);
+            executor.shutdown();
         }
     }
 
     // searchContent
     public void getQuickSearch(String sourceKey, String wd) {
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
+        if (sourceBean == null) {
+            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
+            return;
+        }
         int type = sourceBean.getType();
         if (type == 3) {
             try {
-                Spider sp = ApiConfig.get().getCSP(sourceBean);
-                json(quickSearchResult, sp.searchContent(wd, true), sourceBean.getKey());
+                json(quickSearchResult, searchSpiderWithTimeout(sourceBean, wd, true), sourceBean.getKey());
             } catch (Throwable th) {
                 th.printStackTrace();
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             }
         } else if (type == 0 || type == 1) {
             OkGo.<String>get(sourceBean.getApi())
@@ -730,7 +754,7 @@ public class SourceViewModel extends ViewModel {
                     .params("wd", wd)
                     .params("ac", "detail")
                     .params("quick", "true")
-                    .tag("search")
+                    .tag("quick_search")
                     .execute(new AbsCallback<String>() {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
@@ -751,8 +775,8 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            // searchResult.postValue(null);
-                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
+                            // quickSearchResult.postValue(null);
+                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
                         }
                     });
         } else {
@@ -812,6 +836,7 @@ public class SourceViewModel extends ViewModel {
         });
     }
     private static final ConcurrentHashMap<String, String> extendCache = new ConcurrentHashMap<>();
+    private static final ExecutorService fixUrlExecutor = Executors.newCachedThreadPool();
     private String getFixUrl(final String extend) {
         if(!extend.startsWith("http"))return extend;
         final String key = MD5.string2MD5(extend);
@@ -820,7 +845,8 @@ public class SourceViewModel extends ViewModel {
             return extendCache.get(key);
         }
         LOG.i("echo-getFixUrl load");
-        Future<String> future = spThreadPool.submit(new Callable<String>() {
+        // Not spThreadPool: a stuck spider call there would starve this 5s lookup.
+        Future<String> future = fixUrlExecutor.submit(new Callable<String>() {
             @Override
             public String call() {
                 String result = extend;
@@ -1176,6 +1202,10 @@ public class SourceViewModel extends ViewModel {
     }
 
     private AbsXml xml(MutableLiveData<AbsXml> result, String xml, String sourceKey) {
+        return xml(result, xml, sourceKey, 0);
+    }
+
+    private AbsXml xml(MutableLiveData<AbsXml> result, String xml, String sourceKey, int session) {
         try {
             XStream xstream = new XStream(new DomDriver());//创建Xstram对象
             xstream.autodetectAnnotations(true);
@@ -1191,7 +1221,7 @@ public class SourceViewModel extends ViewModel {
             AbsXml data = (AbsXml) xstream.fromXML(xml);
             absXml(data, sourceKey);
             if (searchResult == result) {
-                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, data));
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, data, session));
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
@@ -1205,7 +1235,7 @@ public class SourceViewModel extends ViewModel {
             return data;
         } catch (Exception e) {
             if (searchResult == result) {
-                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, session));
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {
@@ -1216,6 +1246,10 @@ public class SourceViewModel extends ViewModel {
     }
 
     private AbsXml json(MutableLiveData<AbsXml> result, String json, String sourceKey) {
+        return json(result, json, sourceKey, 0);
+    }
+
+    private AbsXml json(MutableLiveData<AbsXml> result, String json, String sourceKey, int session) {
         try {
             // 测试数据
             /*json = "{\n" +
@@ -1239,7 +1273,7 @@ public class SourceViewModel extends ViewModel {
             AbsXml data = absJson.toAbsXml();
             absXml(data, sourceKey);
             if (searchResult == result) {
-                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, data));
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, data, session));
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
@@ -1253,7 +1287,7 @@ public class SourceViewModel extends ViewModel {
             return data;
         } catch (Exception e) {
             if (searchResult == result) {
-                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, session));
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {

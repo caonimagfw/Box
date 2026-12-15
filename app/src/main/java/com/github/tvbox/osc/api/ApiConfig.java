@@ -95,6 +95,7 @@ public class ApiConfig {
     private final IPyLoader pyLoader =  new pyLoader();
     private final String userAgent = "okhttp/3.15";
     private final ExecutorService configExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService jarExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ConfigCacheManager cacheManager = new ConfigCacheManager(App.getInstance().getFilesDir());
     private final AtomicReference<Call> activeConfigCall = new AtomicReference<>(null);
@@ -352,26 +353,74 @@ public class ApiConfig {
         return new String[]{configUrl, configKey};
     }
 
+    static boolean shouldUseCachedJar(boolean useCache, boolean forceRefresh, boolean jarCacheEnabled,
+                                      boolean cacheExists, boolean isWeekAgo,
+                                      String expectedMd5, String actualMd5) {
+        if (!cacheExists) {
+            return false;
+        }
+        if (expectedMd5 != null && !expectedMd5.isEmpty()) {
+            if (useCache && !forceRefresh) {
+                return true;
+            }
+            return actualMd5 != null && actualMd5.equalsIgnoreCase(expectedMd5);
+        }
+        if (forceRefresh) {
+            return false;
+        }
+        if (useCache) {
+            return true;
+        }
+        return jarCacheEnabled && !isWeekAgo;
+    }
+
     public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
+        loadJar(useCache, false, spider, callback);
+    }
+
+    /**
+     * Disk checks and spider initialisation can take many seconds, so they never run on the caller's thread.
+     * The callback is always delivered on the main thread.
+     */
+    public void loadJar(boolean useCache, boolean forceRefresh, String spider, LoadConfigCallback callback) {
+        LoadConfigCallback mainThreadCallback = new LoadConfigCallback() {
+            @Override
+            public void success() {
+                mainHandler.post(callback::success);
+            }
+
+            @Override
+            public void retry() {
+                mainHandler.post(callback::retry);
+            }
+
+            @Override
+            public void error(String msg) {
+                mainHandler.post(() -> callback.error(msg));
+            }
+        };
+        jarExecutor.execute(() -> loadJarBlocking(useCache, forceRefresh, spider, mainThreadCallback));
+    }
+
+    private void loadJarBlocking(boolean useCache, boolean forceRefresh, String spider, LoadConfigCallback callback) {
+        if (forceRefresh) {
+            clearLoader();
+            FileUtils.recursiveDelete(new File(App.getInstance().getCacheDir(), "catvod_csp"));
+        }
         String[] urls = spider.split(";md5;");
         String jarUrl = urls[0];
         String md5 = urls.length > 1 ? urls[1].trim() : "";
         File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp/"+MD5.string2MD5(jarUrl)+".jar");
-        if (!md5.isEmpty() || useCache) {
-            if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                } else {
-                    callback.error("从缓存加载jar失败");
-                }
+        boolean cacheExists = cache.exists();
+        String actualMd5 = (cacheExists && !md5.isEmpty()) ? MD5.getFileMd5(cache) : "";
+        boolean isWeekAgo = cacheExists && FileUtils.isWeekAgo(cache);
+        if (shouldUseCachedJar(useCache, forceRefresh, Boolean.parseBoolean(jarCache), cacheExists, isWeekAgo, md5, actualMd5)) {
+            if (jarLoader.load(cache.getAbsolutePath())) {
+                callback.success();
                 return;
-            }
-        }else {
-            if (Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                    return;
-                }
+            } else if (!forceRefresh && (!md5.isEmpty() || useCache)) {
+                callback.error("从缓存加载jar失败");
+                return;
             }
         }
 
@@ -383,21 +432,24 @@ public class ApiConfig {
                 .execute(new AbsCallback<File>() {
 
                     @Override
-                    public File convertResponse(okhttp3.Response response){
+                    public File convertResponse(okhttp3.Response response) throws IOException {
+                        // An HTTP error page must never replace a working jar.
+                        if (!response.isSuccessful() || response.body() == null) {
+                            throw new IOException("HTTP " + response.code());
+                        }
                         File cacheDir = cache.getParentFile();
                         assert cacheDir != null;
                         if (!cacheDir.exists()) cacheDir.mkdirs();
-                        if (cache.exists()) cache.delete();
-                        // 3. 使用 try-with-resources 确保流关闭
-                        assert response.body() != null;
-                        try (FileOutputStream fos = new FileOutputStream(cache)) {
+                        File tmp = new File(cache.getAbsolutePath() + ".tmp");
+                        if (tmp.exists()) tmp.delete();
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
                             if (isJarInImg) {
                                 String respData = response.body().string();
                                 LOG.i("echo---jar Response: " + respData);
                                 byte[] imgJar = getImgJar(respData);
                                 if (imgJar == null || imgJar.length == 0) {
                                     LOG.e("echo---Generated JAR data is empty");
-                                    callback.error("JAR data is empty");
+                                    throw new IOException("JAR data is empty");
                                 }
                                 fos.write(imgJar);
                             } else {
@@ -411,7 +463,21 @@ public class ApiConfig {
                             }
                             fos.flush();
                         } catch (IOException e) {
-                            return null;
+                            tmp.delete();
+                            throw e;
+                        }
+                        if (tmp.length() <= 0) {
+                            tmp.delete();
+                            throw new IOException("JAR data is empty");
+                        }
+                        if (!md5.isEmpty() && !md5.equalsIgnoreCase(MD5.getFileMd5(tmp))) {
+                            // Some published configs carry a stale digest; keep the old behaviour of using the download.
+                            LOG.e("echo---jar md5 differs from config: " + cache.getName());
+                        }
+                        // rename() replaces the target atomically, so a failure leaves the previous jar intact.
+                        if (!tmp.renameTo(cache)) {
+                            tmp.delete();
+                            throw new IOException("Cannot replace cached jar");
                         }
                         return cache;
                     }
@@ -419,22 +485,7 @@ public class ApiConfig {
                     @Override
                     public void onSuccess(Response<File> response) {
                         File file = response.body();
-                        if (file != null && file.exists()) {
-                            try {
-                                if (jarLoader.load(file.getAbsolutePath())) {
-                                    callback.success();
-                                } else {
-                                    LOG.e("echo---jar Loader returned false");
-                                    callback.error("从网络上加载jar写入缓存后加载失败");
-                                }
-                            } catch (Exception e) {
-                                LOG.e("echo---jar Loader threw exception: " + e.getMessage());
-                                callback.error("JAR加载异常: " + e.getMessage());
-                            }
-                        } else {
-                            LOG.e("echo---jar File not found");
-                            callback.error("从网络上加载jar地址字节数据为空");
-                        }
+                        jarExecutor.execute(() -> loadDownloadedJar(file, callback));
                     }
 
                     @Override
@@ -443,10 +494,44 @@ public class ApiConfig {
                         if (ex != null) {
                             LOG.i("echo---jar Request failed: " + ex.getMessage());
                         }
-                        if(cache.exists())jarLoader.load(cache.getAbsolutePath());
-                        callback.error(ex != null ? "从网络上加载jar失败：" + ex.getMessage() : "未知网络错误");
+                        String message = ex != null ? "从网络上加载jar失败：" + ex.getMessage() : "未知网络错误";
+                        jarExecutor.execute(() -> loadCachedJarAfterFailure(cache, forceRefresh, message, callback));
                     }
                 });
+    }
+
+    private void loadDownloadedJar(File file, LoadConfigCallback callback) {
+        if (file == null || !file.exists()) {
+            LOG.e("echo---jar File not found");
+            callback.error("从网络上加载jar地址字节数据为空");
+            return;
+        }
+        try {
+            // A fresh jar at an unchanged path must not reuse the previous class loader or its odex output.
+            clearJarLoader();
+            FileUtils.recursiveDelete(new File(App.getInstance().getCacheDir(), "catvod_csp"));
+            if (jarLoader.load(file.getAbsolutePath())) {
+                callback.success();
+            } else {
+                LOG.e("echo---jar Loader returned false");
+                callback.error("从网络上加载jar写入缓存后加载失败");
+            }
+        } catch (Exception e) {
+            LOG.e("echo---jar Loader threw exception: " + e.getMessage());
+            callback.error("JAR加载异常: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Keeps the home usable on the last good jar. A manual refresh still reports the failure.
+     */
+    private void loadCachedJarAfterFailure(File cache, boolean forceRefresh, String message, LoadConfigCallback callback) {
+        boolean loaded = cache.exists() && jarLoader.load(cache.getAbsolutePath());
+        if (loaded && !forceRefresh) {
+            callback.success();
+        } else {
+            callback.error(message);
+        }
     }
 
     private void parseJson(String apiUrl, File f) throws Throwable {

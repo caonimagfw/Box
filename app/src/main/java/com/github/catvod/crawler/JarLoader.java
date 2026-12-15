@@ -8,6 +8,7 @@ import android.util.Log;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.MD5;
+import com.github.tvbox.osc.util.SpiderCrashGuard;
 import com.lzy.okgo.OkGo;
 
 import org.json.JSONObject;
@@ -21,6 +22,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import dalvik.system.DexClassLoader;
 import okhttp3.Response;
@@ -29,6 +34,7 @@ public class JarLoader {
     private final ConcurrentHashMap<String, DexClassLoader> classLoaders = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Method> proxyMethods = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Spider> spiders = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> loadedJarPaths = new ConcurrentHashMap<>();
     private volatile String recentJarKey = "";
 
     /**
@@ -45,64 +51,57 @@ public class JarLoader {
         spiders.clear();
         proxyMethods.clear();
         classLoaders.clear();
+        loadedJarPaths.clear();
     }
 
     private boolean loadClassLoader(String jar, String key) {
-        if (classLoaders.containsKey(key)){
-            Log.i("JarLoader", "echo-loadClassLoader jar缓存: " + key);
-            return true;
+        if (classLoaders.containsKey(key)) {
+            if (jar != null && jar.equals(loadedJarPaths.get(key))) {
+                Log.i("JarLoader", "echo-loadClassLoader jar缓存: " + key);
+                return true;
+            }
+            if ("main".equals(key)) {
+                clear();
+            } else {
+                classLoaders.remove(key);
+                proxyMethods.remove(key);
+                loadedJarPaths.remove(key);
+            }
         }
-        boolean success = false;
         try {
             File cacheDir = new File(App.getInstance().getCacheDir().getAbsolutePath() + "/catvod_csp");
             if (!cacheDir.exists())
                 cacheDir.mkdirs();
             final DexClassLoader classLoader = new DexClassLoader(jar, cacheDir.getAbsolutePath(), null, App.getInstance().getClassLoader());
-            int count = 0;
-            do {
-                try {
-                    final Class<?> classInit = classLoader.loadClass("com.github.catvod.spider.Init");
-                    if (classInit != null) {
-                        final Method initMethod = classInit.getMethod("init", Context.class);
-                        // 在子线程中调用 init 方法，避免网络请求在主线程中执行
-                        Thread initThread = new Thread(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    initMethod.invoke(null, App.getInstance());
-                                } catch (Exception e) {
-                                    e.printStackTrace();
-                                }
-                            }
-                        });
-                        initThread.start();
-                        initThread.join();
-                        Log.i("JarLoader", "echo-自定义爬虫代码加载成功!");
-                        success = true;
-                        try {
-                            Class<?> proxy = classLoader.loadClass("com.github.catvod.spider.Proxy");
-                            Method proxyMethod = proxy.getMethod("proxy", Map.class);
-                            proxyMethods.put(key, proxyMethod);
-                        } catch (Throwable th) {
-                            // 可以记录错误日志
-                            th.printStackTrace();
-                        }
-                        break;
-                    }
-                    Thread.sleep(200);
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                }
-                count++;
-            } while (count < 2);
-
-            if (success) {
-                classLoaders.put(key, classLoader);
+            Method init = classLoader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context.class);
+            FutureTask<Object> task = new FutureTask<>(() -> init.invoke(null, App.getInstance()));
+            new Thread(task, "SpiderInit-" + key).start();
+            try {
+                task.get(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                task.cancel(true);
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (TimeoutException e) {
+                task.cancel(true);
+                Log.e("JarLoader", "Spider initialization timed out: " + key, e);
+                return false;
             }
-        } catch (Throwable th) {
-            th.printStackTrace();
+            // Spider Init may install its own default handler.
+            SpiderCrashGuard.install();
+            try {
+                Class<?> proxy = classLoader.loadClass("com.github.catvod.spider.Proxy");
+                proxyMethods.put(key, proxy.getMethod("proxy", Map.class));
+            } catch (ClassNotFoundException | NoSuchMethodException optionalProxy) {
+                proxyMethods.remove(key);
+            }
+            loadedJarPaths.put(key, jar);
+            classLoaders.put(key, classLoader);
+            return true;
+        } catch (ReflectiveOperationException | ExecutionException | RuntimeException | LinkageError e) {
+            Log.e("JarLoader", "Spider initialization failed: " + key, e);
+            return false;
         }
-        return success;
     }
 
     private DexClassLoader loadJarInternal(String jar, String md5, String key) {
@@ -126,28 +125,31 @@ public class JarLoader {
                 }
             }
         }
+        File tmp = new File(cache.getAbsolutePath() + ".tmp");
         try {
             Response response = OkGo.<File>get(jar).execute();
-            assert response.body() != null;
-            InputStream is = response.body().byteStream();
-            OutputStream os = new FileOutputStream(cache);
-            try {
-                byte[] buffer = new byte[2048];
+            if (!response.isSuccessful() || response.body() == null) {
+                Log.e("JarLoader", "Jar download failed: HTTP " + response.code() + " " + jar);
+                return null;
+            }
+            File cacheDir = cache.getParentFile();
+            if (cacheDir != null && !cacheDir.exists()) cacheDir.mkdirs();
+            try (InputStream is = response.body().byteStream(); OutputStream os = new FileOutputStream(tmp)) {
+                byte[] buffer = new byte[8192];
                 int length;
                 while ((length = is.read(buffer)) > 0) {
                     os.write(buffer, 0, length);
                 }
-            } finally {
-                try {
-                    is.close();
-                    os.close();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
+            }
+            // Only a complete download may replace the previous jar.
+            if (tmp.length() <= 0 || !tmp.renameTo(cache)) {
+                Log.e("JarLoader", "Jar download unusable: " + jar);
+                return null;
             }
             loadClassLoader(cache.getAbsolutePath(), key);
             return classLoaders.get(key);
         } catch (Throwable e) {
+            tmp.delete();
             e.printStackTrace();
         }
         return null;

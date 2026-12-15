@@ -81,10 +81,25 @@ public class SlabPool {
         if (slab == null || slab.length != slabSize) {
             return;
         }
-        if (freeSlabs.size() < allocatedCount) {
-            freeSlabs.addFirst(slab);
+        if (addToFree(slab)) {
             notifyAll();
         }
+    }
+
+    // A slab queued twice would later be handed to two writers at once.
+    private boolean addToFree(byte[] slab) {
+        if (freeSlabs.size() >= allocatedCount || containsSlab(slab)) {
+            return false;
+        }
+        freeSlabs.addFirst(slab);
+        return true;
+    }
+
+    private boolean containsSlab(byte[] slab) {
+        for (byte[] free : freeSlabs) {
+            if (free == slab) return true;
+        }
+        return false;
     }
 
     public synchronized void releaseAll(List<byte[]> slabs) {
@@ -92,8 +107,8 @@ public class SlabPool {
             return;
         }
         for (byte[] slab : slabs) {
-            if (slab != null && slab.length == slabSize && freeSlabs.size() < allocatedCount) {
-                freeSlabs.addFirst(slab);
+            if (slab != null && slab.length == slabSize) {
+                addToFree(slab);
             }
         }
         notifyAll();

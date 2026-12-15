@@ -22,6 +22,7 @@ import com.github.tvbox.osc.util.LocaleHelper;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
+import com.github.tvbox.osc.util.SpiderCrashGuard;
 import com.github.tvbox.osc.util.SubtitleHelper;
 import com.hjq.permissions.XXPermissions;
 import com.kingja.loadsir.core.LoadSir;
@@ -62,6 +63,7 @@ public class App extends MultiDexApplication {
     @Override
     public void onCreate() {
         super.onCreate();
+        SpiderCrashGuard.install();
         SubtitleHelper.initSubtitleColor(this);
         initParams();
         // takagen99 : Initialize Locale
@@ -116,6 +118,8 @@ public class App extends MultiDexApplication {
                                     .build()))
                     .build();
         }
+        // SDK initialisation above may replace the default handler; wrap whatever is current again.
+        SpiderCrashGuard.install();
     }
 
     public static P2PClass getp2p() {

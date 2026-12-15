@@ -234,7 +234,7 @@ public class SearchActivity extends BaseActivity {
                 String[] split = keyword.split("\uFEFF");
                 keyword = split[split.length - 1];
                 etSearch.setText(keyword);
-                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", keyword);
                     refreshSearchHistory(keyword);
@@ -298,7 +298,7 @@ public class SearchActivity extends BaseActivity {
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
                 if (!TextUtils.isEmpty(keyword)) {
-                    if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                    if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                         Bundle bundle = new Bundle();
                         bundle.putString("title", keyword);
                         refreshSearchHistory(keyword);
@@ -557,7 +557,7 @@ public class SearchActivity extends BaseActivity {
         tv_history.setViews(historyList, new FlowLayout.OnItemClickListener() {
             public void onItemClick(String content) {
                 etSearch.setText(content);
-                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", content);
                     refreshSearchHistory(content);
@@ -634,7 +634,7 @@ public class SearchActivity extends BaseActivity {
             title = title.trim();
             etSearch.setText(title);
             etSearch.setSelection(etSearch.length());
-            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                 Bundle bundle = new Bundle();
                 bundle.putString("title", title);
                 refreshSearchHistory(title);
@@ -895,7 +895,7 @@ public class SearchActivity extends BaseActivity {
         if (event.type == ServerEvent.SERVER_SEARCH) {
             String title = (String) event.obj;
             showLoading();
-            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                 Bundle bundle = new Bundle();
                 bundle.putString("title", title);
                 refreshSearchHistory(title);
@@ -909,6 +909,7 @@ public class SearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
+            if (event.session != searchSession) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -932,8 +933,11 @@ public class SearchActivity extends BaseActivity {
     }
 
     private AtomicInteger allRunCount = new AtomicInteger(0);
+    private volatile int searchSession = 0;
 
     private void searchResult() {
+        final int session = SourceViewModel.nextSearchSession();
+        searchSession = session;
         try {
             sourceViewModel.initExecutor();
         } catch (Throwable th) {
@@ -984,7 +988,7 @@ public class SearchActivity extends BaseActivity {
             sourceViewModel.execute(new Runnable() {
                 @Override
                 public void run() {
-                    sourceViewModel.getSearch(key, searchTitle);
+                    sourceViewModel.getSearch(key, searchTitle, session);
                 }
             });
         }
@@ -1019,7 +1023,7 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void cancel() {
-        OkGo.getInstance().cancelTag("search");
+        OkGo.getInstance().cancelTag(SourceViewModel.searchTag(searchSession));
     }
 
     private void cancelHotBoards() {

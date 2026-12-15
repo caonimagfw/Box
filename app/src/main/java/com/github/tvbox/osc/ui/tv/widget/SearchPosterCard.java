@@ -17,7 +17,7 @@ import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.util.ImgUtil;
 
 /**
- * Poster card of the search result grids (item_search.xml).
+ * Poster card of the search result grids (item_search.xml) and home recommendations (item_user_hot_vod.xml).
  * Owns focus-driven scaling and title marquee so adapters only call {@link #bind}.
  */
 public class SearchPosterCard extends ConstraintLayout {
