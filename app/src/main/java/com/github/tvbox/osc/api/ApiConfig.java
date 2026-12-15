@@ -352,26 +352,50 @@ public class ApiConfig {
         return new String[]{configUrl, configKey};
     }
 
+    static boolean shouldUseCachedJar(boolean useCache, boolean forceRefresh, boolean jarCacheEnabled,
+                                      boolean cacheExists, boolean isWeekAgo,
+                                      String expectedMd5, String actualMd5) {
+        if (!cacheExists) {
+            return false;
+        }
+        if (expectedMd5 != null && !expectedMd5.isEmpty()) {
+            if (useCache && !forceRefresh) {
+                return true;
+            }
+            return actualMd5 != null && actualMd5.equalsIgnoreCase(expectedMd5);
+        }
+        if (forceRefresh) {
+            return false;
+        }
+        if (useCache) {
+            return true;
+        }
+        return jarCacheEnabled && !isWeekAgo;
+    }
+
     public void loadJar(boolean useCache, String spider, LoadConfigCallback callback) {
+        loadJar(useCache, false, spider, callback);
+    }
+
+    public void loadJar(boolean useCache, boolean forceRefresh, String spider, LoadConfigCallback callback) {
+        if (forceRefresh) {
+            clearLoader();
+            FileUtils.recursiveDelete(new File(App.getInstance().getCacheDir(), "catvod_csp"));
+        }
         String[] urls = spider.split(";md5;");
         String jarUrl = urls[0];
         String md5 = urls.length > 1 ? urls[1].trim() : "";
         File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/csp/"+MD5.string2MD5(jarUrl)+".jar");
-        if (!md5.isEmpty() || useCache) {
-            if (cache.exists() && (useCache || MD5.getFileMd5(cache).equalsIgnoreCase(md5))) {
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                } else {
-                    callback.error("从缓存加载jar失败");
-                }
+        boolean cacheExists = cache.exists();
+        String actualMd5 = (cacheExists && !md5.isEmpty()) ? MD5.getFileMd5(cache) : "";
+        boolean isWeekAgo = cacheExists && FileUtils.isWeekAgo(cache);
+        if (shouldUseCachedJar(useCache, forceRefresh, Boolean.parseBoolean(jarCache), cacheExists, isWeekAgo, md5, actualMd5)) {
+            if (jarLoader.load(cache.getAbsolutePath())) {
+                callback.success();
                 return;
-            }
-        }else {
-            if (Boolean.parseBoolean(jarCache) && cache.exists() && !FileUtils.isWeekAgo(cache)) {
-                if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
-                    return;
-                }
+            } else if (!forceRefresh && (!md5.isEmpty() || useCache)) {
+                callback.error("从缓存加载jar失败");
+                return;
             }
         }
 
@@ -387,17 +411,18 @@ public class ApiConfig {
                         File cacheDir = cache.getParentFile();
                         assert cacheDir != null;
                         if (!cacheDir.exists()) cacheDir.mkdirs();
-                        if (cache.exists()) cache.delete();
+                        File tmp = new File(cache.getAbsolutePath() + ".tmp");
+                        if (tmp.exists()) tmp.delete();
                         // 3. 使用 try-with-resources 确保流关闭
                         assert response.body() != null;
-                        try (FileOutputStream fos = new FileOutputStream(cache)) {
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
                             if (isJarInImg) {
                                 String respData = response.body().string();
                                 LOG.i("echo---jar Response: " + respData);
                                 byte[] imgJar = getImgJar(respData);
                                 if (imgJar == null || imgJar.length == 0) {
                                     LOG.e("echo---Generated JAR data is empty");
-                                    callback.error("JAR data is empty");
+                                    throw new IOException("JAR data is empty");
                                 }
                                 fos.write(imgJar);
                             } else {
@@ -411,6 +436,12 @@ public class ApiConfig {
                             }
                             fos.flush();
                         } catch (IOException e) {
+                            tmp.delete();
+                            return null;
+                        }
+                        if (cache.exists()) cache.delete();
+                        if (!tmp.renameTo(cache)) {
+                            tmp.delete();
                             return null;
                         }
                         return cache;
@@ -421,6 +452,8 @@ public class ApiConfig {
                         File file = response.body();
                         if (file != null && file.exists()) {
                             try {
+                                clearJarLoader();
+                                FileUtils.recursiveDelete(new File(App.getInstance().getCacheDir(), "catvod_csp"));
                                 if (jarLoader.load(file.getAbsolutePath())) {
                                     callback.success();
                                 } else {

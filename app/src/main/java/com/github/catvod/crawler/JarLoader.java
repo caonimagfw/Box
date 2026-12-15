@@ -29,6 +29,7 @@ public class JarLoader {
     private final ConcurrentHashMap<String, DexClassLoader> classLoaders = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Method> proxyMethods = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Spider> spiders = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> loadedJarPaths = new ConcurrentHashMap<>();
     private volatile String recentJarKey = "";
 
     /**
@@ -45,12 +46,22 @@ public class JarLoader {
         spiders.clear();
         proxyMethods.clear();
         classLoaders.clear();
+        loadedJarPaths.clear();
     }
 
     private boolean loadClassLoader(String jar, String key) {
-        if (classLoaders.containsKey(key)){
-            Log.i("JarLoader", "echo-loadClassLoader jar缓存: " + key);
-            return true;
+        if (classLoaders.containsKey(key)) {
+            if (jar != null && jar.equals(loadedJarPaths.get(key))) {
+                Log.i("JarLoader", "echo-loadClassLoader jar缓存: " + key);
+                return true;
+            }
+            if ("main".equals(key)) {
+                clear();
+            } else {
+                classLoaders.remove(key);
+                proxyMethods.remove(key);
+                loadedJarPaths.remove(key);
+            }
         }
         boolean success = false;
         try {
@@ -98,6 +109,9 @@ public class JarLoader {
 
             if (success) {
                 classLoaders.put(key, classLoader);
+                if (jar != null) {
+                    loadedJarPaths.put(key, jar);
+                }
             }
         } catch (Throwable th) {
             th.printStackTrace();

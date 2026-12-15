@@ -119,6 +119,10 @@ public class SourceViewModel extends ViewModel {
             return size() > 5;
         }
     };
+
+    public static void clearSortCache() {
+        sortCache.clear();
+    }
     // homeContent
     public void getSort(final String sourceKey) {
         LOG.i("echo--getSort-start");

@@ -135,6 +135,7 @@ public class HomeActivity extends BaseActivity {
 
     boolean useCacheConfig = false;
     private boolean forceRefreshConfig = false;
+    private boolean forceRefreshJar = false;
     private boolean suppressJarOkToast = false;
 
     @Override
@@ -149,6 +150,7 @@ public class HomeActivity extends BaseActivity {
         initViewModel();
         useCacheConfig = false;
         forceRefreshConfig = false;
+        forceRefreshJar = false;
         suppressJarOkToast = false;
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
@@ -470,7 +472,9 @@ public class HomeActivity extends BaseActivity {
         showLoading();
         if (dataInitOk && !jarInitOk) {
             if (!ApiConfig.get().getSpider().isEmpty()) {
-                ApiConfig.get().loadJar(useCacheConfig, ApiConfig.get().getSpider(), new ApiConfig.LoadConfigCallback() {
+                final boolean isForceRefreshJar = forceRefreshJar;
+                forceRefreshJar = false;
+                ApiConfig.get().loadJar(useCacheConfig, isForceRefreshJar, ApiConfig.get().getSpider(), new ApiConfig.LoadConfigCallback() {
                     @Override
                     public void success() {
                         jarInitOk = true;
@@ -535,6 +539,11 @@ public class HomeActivity extends BaseActivity {
                     jarInitOk = true;
                 }
                 if (isForceRefresh) {
+                    forceRefreshJar = true;
+                    SourceViewModel.clearSortCache();
+                    if (ApiConfig.get().getSpider().isEmpty()) {
+                        ApiConfig.get().clearLoader();
+                    }
                     suppressJarOkToast = true;
                     Toast.makeText(HomeActivity.this, getString(R.string.hm_config_refreshed), Toast.LENGTH_SHORT).show();
                 }
