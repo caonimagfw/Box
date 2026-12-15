@@ -261,7 +261,7 @@ public class GridFragment extends BaseLazyFragment {
                             changeView(video.id,false);
                         }
                     } else {
-                        boolean useFastSearch = Hawk.get(HawkConfig.FAST_SEARCH_MODE, false) && enableFastSearch();
+                        boolean useFastSearch = Hawk.get(HawkConfig.FAST_SEARCH_MODE, true) && enableFastSearch();
                         if (video.id == null || video.id.isEmpty() || video.id.startsWith("msearch:")) {
                             if (useFastSearch) {
                                 jumpActivity(FastSearchActivity.class, bundle);

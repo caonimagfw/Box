@@ -234,7 +234,7 @@ public class SearchActivity extends BaseActivity {
                 String[] split = keyword.split("\uFEFF");
                 keyword = split[split.length - 1];
                 etSearch.setText(keyword);
-                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", keyword);
                     refreshSearchHistory(keyword);
@@ -298,7 +298,7 @@ public class SearchActivity extends BaseActivity {
             public void onClick(View v) {
                 FastClickCheckUtil.check(v);
                 if (!TextUtils.isEmpty(keyword)) {
-                    if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                    if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                         Bundle bundle = new Bundle();
                         bundle.putString("title", keyword);
                         refreshSearchHistory(keyword);
@@ -557,7 +557,7 @@ public class SearchActivity extends BaseActivity {
         tv_history.setViews(historyList, new FlowLayout.OnItemClickListener() {
             public void onItemClick(String content) {
                 etSearch.setText(content);
-                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+                if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                     Bundle bundle = new Bundle();
                     bundle.putString("title", content);
                     refreshSearchHistory(content);
@@ -634,7 +634,7 @@ public class SearchActivity extends BaseActivity {
             title = title.trim();
             etSearch.setText(title);
             etSearch.setSelection(etSearch.length());
-            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                 Bundle bundle = new Bundle();
                 bundle.putString("title", title);
                 refreshSearchHistory(title);
@@ -895,7 +895,7 @@ public class SearchActivity extends BaseActivity {
         if (event.type == ServerEvent.SERVER_SEARCH) {
             String title = (String) event.obj;
             showLoading();
-            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, false)) {
+            if (Hawk.get(HawkConfig.FAST_SEARCH_MODE, true)) {
                 Bundle bundle = new Bundle();
                 bundle.putString("title", title);
                 refreshSearchHistory(title);
