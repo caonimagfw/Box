@@ -61,6 +61,20 @@ public class ConfigTransferTest {
     }
 
     @Test
+    public void testNetworkAndUpdateSettingsRequireBooleans() {
+        String valid = "{\"app\":\"brio\",\"version\":1,\"settings\":{"
+                + "\"ipv4_only\":false,\"update_check_enabled\":true}}";
+        ConfigTransfer.ValidationResult result = ConfigTransfer.validateAndParse(valid);
+        assertTrue(result.valid);
+        assertEquals(false, result.valuesToWrite.get(HawkConfig.IPV4_ONLY));
+        assertEquals(true, result.valuesToWrite.get(HawkConfig.UPDATE_CHECK_ENABLED));
+
+        String invalid = "{\"app\":\"brio\",\"version\":1,\"settings\":{"
+                + "\"ipv4_only\":0,\"update_check_enabled\":\"true\"}}";
+        assertFalse(ConfigTransfer.validateAndParse(invalid).valid);
+    }
+
+    @Test
     public void testMalformedJsonRejected() {
         ConfigTransfer.ValidationResult res = ConfigTransfer.validateAndParse("{not-json");
         assertFalse(res.valid);

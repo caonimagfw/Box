@@ -83,7 +83,8 @@ public class OkGoHelper {
         ExoMediaSourceHelper.getInstance(App.getInstance()).setOkClient(builder.build());
     }
 
-    public static DnsOverHttps dnsOverHttps = null;
+    private static Cache dohCache;
+    public static volatile DnsOverHttps dnsOverHttps = null;
 
     public static ArrayList<String> dnsHttpsList = new ArrayList<>();
 
@@ -137,14 +138,18 @@ public class OkGoHelper {
             th.printStackTrace();
         }
         builder.connectionSpecs(getConnectionSpec());
-        builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 10 * 1024 * 1024));
+        if (dohCache == null) {
+            dohCache = new Cache(new File(App.getInstance().getCacheDir(), "dohcache"), 10 * 1024 * 1024);
+        }
+        builder.cache(dohCache);
         OkHttpClient dohClient = builder.build();
         String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
-        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).build();
+        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl))
+                .includeIPv6(!Hawk.get(HawkConfig.IPV4_ONLY, true)).build();
     }
 
-    static OkHttpClient defaultClient = null;
-    static OkHttpClient noRedirectClient = null;
+    static volatile OkHttpClient defaultClient = null;
+    static volatile OkHttpClient noRedirectClient = null;
 
     public static OkHttpClient getDefaultClient() {
         return defaultClient;
@@ -154,7 +159,7 @@ public class OkGoHelper {
         return noRedirectClient;
     }
 
-    public static void init() {
+    public static synchronized void init() {
         initDnsOverHttps();
 
         OkHttpClient.Builder builder = new OkHttpClient.Builder();

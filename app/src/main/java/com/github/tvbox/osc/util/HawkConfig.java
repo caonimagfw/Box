@@ -53,6 +53,8 @@ public class HawkConfig {
 
     // Other Settings
     public static final String DOH_URL = "doh_url";         // DNS
+    public static final String IPV4_ONLY = "ipv4_only";
+    public static final String UPDATE_CHECK_ENABLED = "update_check_enabled";
     public static final String GITHUB_PROXY_ENABLED = "github_proxy_enabled";
     public static final String GITHUB_PROXY_URL = "github_proxy_url";
     public static final String DEFAULT_PARSE = "parse_default";

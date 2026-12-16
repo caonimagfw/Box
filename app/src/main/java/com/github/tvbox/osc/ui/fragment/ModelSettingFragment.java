@@ -150,6 +150,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
         if (dohIdx < 0 || dohIdx >= OkGoHelper.dnsHttpsList.size()) dohIdx = 0;
         tvDns.setText(OkGoHelper.dnsHttpsList.get(dohIdx));
         bindGitHubProxy();
+        bindNetworkAndUpdates();
         tvHomeDefaultShow = findViewById(R.id.tvHomeDefaultShow);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.HOME_DEFAULT_SHOW, false) ? "开启" : "关闭");
 
@@ -859,6 +860,40 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         };
 
+    }
+
+    private void bindNetworkAndUpdates() {
+        TextView ipv4 = findViewById(R.id.tvIpv4Only);
+        ipv4.setText(Hawk.get(HawkConfig.IPV4_ONLY, true)
+                ? R.string.ipv4_only_on : R.string.ipv4_only_off);
+        ipv4.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            boolean enabled = !Hawk.get(HawkConfig.IPV4_ONLY, true);
+            if (Hawk.put(HawkConfig.IPV4_ONLY, enabled)) {
+                OkGoHelper.init();
+                ipv4.setText(enabled ? R.string.ipv4_only_on : R.string.ipv4_only_off);
+            }
+        });
+
+        TextView updates = findViewById(R.id.tvUpdateCheck);
+        updates.setText(Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false)
+                ? R.string.update_check_on : R.string.update_check_off);
+        updates.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            boolean enabled = !Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false);
+            if (Hawk.put(HawkConfig.UPDATE_CHECK_ENABLED, enabled)) {
+                updates.setText(enabled ? R.string.update_check_on : R.string.update_check_off);
+            }
+        });
+
+        TextView version = findViewById(R.id.tvCurrentVersion);
+        try {
+            android.content.pm.PackageInfo info = mContext.getPackageManager()
+                    .getPackageInfo(mContext.getPackageName(), 0);
+            version.setText(getString(R.string.current_version, info.versionName, info.versionCode));
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            version.setVisibility(View.GONE);
+        }
     }
 
     private void bindGitHubProxy() {

@@ -86,8 +86,9 @@ android {
         }
     }
     applicationVariants.configureEach { variant ->
+        def flavorNames = variant.productFlavors.collect { it.name == "normal" ? "java" : it.name }.join('-')
+        variant.buildConfigField('String', 'RELEASE_APK_NAME', '"TVBox_release-' + flavorNames + '.apk"')
         variant.outputs.configureEach { output ->
-            def flavorNames = variant.productFlavors.collect { it.name == "normal" ? "java" : it.name }.join('-')
             // 构建自定义文件名
             def fileName = "TVBox_${variant.buildType.name}-${flavorNames}.apk"
             outputFileName = fileName
@@ -106,11 +107,29 @@ android {
 
     buildFeatures {
         dataBinding = true
+        buildConfig = true
     }
 
     lint {
         disable 'UnsafeOptInUsageError'
     }
+}
+
+// Keep OkHttp 3.12.11 intact except for the app's address-family route ordering.
+configurations {
+    upstreamOkHttp {
+        transitive = false
+    }
+}
+configurations.configureEach {
+    if (name != 'upstreamOkHttp') exclude group: 'com.squareup.okhttp3', module: 'okhttp'
+}
+def appOkHttp = tasks.register('appOkHttpJar', Jar) {
+    dependsOn configurations.upstreamOkHttp
+    archiveFileName.set('okhttp-3.12.11-box.jar')
+    destinationDirectory.set(layout.buildDirectory.dir('patched-dependencies'))
+    from { zipTree(configurations.upstreamOkHttp.singleFile) }
+    exclude 'okhttp3/internal/connection/RouteSelector.class', 'okhttp3/internal/connection/RouteSelector$*.class'
 }
 
 dependencies {
@@ -143,7 +162,8 @@ dependencies {
     implementation 'com.github.alidili:FlowLayout:v1.5'
     implementation 'androidx.room:room-runtime:2.6.1'
     implementation 'androidx.multidex:multidex:2.0.1'
-    implementation 'com.squareup.okhttp3:okhttp:3.12.11'
+    upstreamOkHttp 'com.squareup.okhttp3:okhttp:3.12.11'
+    implementation files(appOkHttp)
     implementation 'com.squareup.okio:okio:3.3.0'
     implementation 'com.github.CymChad:BaseRecyclerViewAdapterHelper:2.9.49-androidx'
     implementation 'com.kingja.loadsir:loadsir:1.3.8'

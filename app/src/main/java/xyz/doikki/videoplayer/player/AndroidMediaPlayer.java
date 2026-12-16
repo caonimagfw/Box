@@ -53,10 +53,14 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         mMediaPlayer.setOnVideoSizeChangedListener(this);
     }
 
+    private final com.github.tvbox.osc.server.PlaybackHttpProxy.Session playbackSource =
+            new com.github.tvbox.osc.server.PlaybackHttpProxy.Session();
+
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
         try {
-            mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), headers);
+            String source = playbackSource.wrap(path, headers);
+            mMediaPlayer.setDataSource(mAppContext, Uri.parse(source), path != null && path.equals(source) ? headers : null);
         } catch (Exception e) {
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
         }
@@ -64,6 +68,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
+        playbackSource.close();
         try {
             mMediaPlayer.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
         } catch (Exception e) {
@@ -110,6 +115,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void reset() {
+        playbackSource.close();
         stop();
         mMediaPlayer.reset();
         mMediaPlayer.setSurface(null);
@@ -138,6 +144,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void release() {
+        playbackSource.close();
         if (BuildConfig.DEBUG && mMediaPlayer != null) {
             logDebugMetricsSummary(mMediaPlayer);
         }

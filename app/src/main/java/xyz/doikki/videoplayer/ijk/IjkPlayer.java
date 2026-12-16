@@ -52,10 +52,14 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     public void setOptions() {
     }
 
+    protected final com.github.tvbox.osc.server.PlaybackHttpProxy.Session playbackSource =
+            new com.github.tvbox.osc.server.PlaybackHttpProxy.Session();
+
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
         try {
-            Uri uri = Uri.parse(path);
+            Uri uri = Uri.parse(path != null && path.startsWith("ijkio:cache:ffio:")
+                    ? path : playbackSource.wrap(path, headers));
             if (ContentResolver.SCHEME_ANDROID_RESOURCE.equals(uri.getScheme())) {
                 RawDataSourceProvider rawDataSourceProvider = RawDataSourceProvider.create(mAppContext, uri);
                 mMediaPlayer.setDataSource(rawDataSourceProvider);
@@ -69,6 +73,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
+        playbackSource.close();
         try {
             mMediaPlayer.setDataSource(new RawDataSourceProvider(fd));
         } catch (Exception e) {
@@ -114,6 +119,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void reset() {
+        playbackSource.close();
         mMediaPlayer.reset();
         mMediaPlayer.setOnVideoSizeChangedListener(this);
         setOptions();
@@ -135,6 +141,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void release() {
+        playbackSource.close();
         mMediaPlayer.setOnErrorListener(null);
         mMediaPlayer.setOnCompletionListener(null);
         mMediaPlayer.setOnInfoListener(null);
