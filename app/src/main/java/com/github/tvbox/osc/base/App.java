@@ -159,6 +159,8 @@ public class App extends MultiDexApplication {
         putDefault(HawkConfig.THEME_SELECT, 0);              //主题: 0=奈飞, 1=哆啦, 2=百事, 3=鸣人, 4=小黄, 5=八神, 6=樱花
         putDefault(HawkConfig.SEARCH_VIEW, 1);               //搜索展示: 0=文字列表, 1=缩略图
         putDefault(HawkConfig.PARSE_WEBVIEW, true);          //嗅探Webview: true=系统自带, false=XWalkView
+        putDefault(HawkConfig.IPV4_ONLY, true);
+        putDefault(HawkConfig.UPDATE_CHECK_ENABLED, false);
         putDefault(HawkConfig.DOH_URL, 0);                   //安全DNS: 0=关闭, 1=腾讯, 2=Cloudflare 1.1.1.1, 3=Google 8.8.8.8, 4=AdGuard, 5=Quad9
 
     }

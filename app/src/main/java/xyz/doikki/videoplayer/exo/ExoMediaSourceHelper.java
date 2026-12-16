@@ -83,6 +83,8 @@ public final class ExoMediaSourceHelper {
 
     public void setOkClient(OkHttpClient client) {
         mOkClient = client;
+        mHttpDataSourceFactory = null;
+        mHttpDataSourceFactoryNoProxy = null;
     }
 
     public MediaSource getMediaSource(String uri) {

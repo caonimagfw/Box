@@ -62,7 +62,7 @@ public class DnsOverHttps implements Dns {
     public static final MediaType DNS_MESSAGE = MediaType.get("application/dns-message");
     public static final int MAX_RESPONSE_SIZE = 64 * 1024;
     private final OkHttpClient client;
-    private HttpUrl url;
+    private volatile HttpUrl url;
     private final boolean includeIPv6;
     private final boolean post;
     private final boolean resolvePrivateAddresses;
@@ -81,7 +81,9 @@ public class DnsOverHttps implements Dns {
         this.post = builder.post;
         this.resolvePrivateAddresses = builder.resolvePrivateAddresses;
         this.resolvePublicAddresses = builder.resolvePublicAddresses;
-        this.client = builder.client.newBuilder().dns(buildBootstrapClient(builder)).build();
+        Dns bootstrap = buildBootstrapClient(builder);
+        this.client = builder.client.newBuilder()
+                .dns(host -> orderAddresses(host, bootstrap.lookup(host), includeIPv6)).build();
     }
 
     public void setUrl(HttpUrl newUrl) {
@@ -124,8 +126,9 @@ public class DnsOverHttps implements Dns {
 
     @Override
     public List<InetAddress> lookup(String hostname) throws UnknownHostException {
-        if (this.url == null)
-            return Dns.SYSTEM.lookup(hostname);
+        HttpUrl endpoint = this.url;
+        if (endpoint == null)
+            return orderAddresses(hostname, Dns.SYSTEM.lookup(hostname), includeIPv6);
         if (!resolvePrivateAddresses || !resolvePublicAddresses) {
             boolean privateHost = isPrivateHost(hostname);
 
@@ -137,25 +140,42 @@ public class DnsOverHttps implements Dns {
                 throw new UnknownHostException("public hosts not resolved");
             }
         }
-        return lookupHttps(hostname);
+        return orderAddresses(hostname, lookupHttps(endpoint, hostname), includeIPv6);
+    }
+
+    public static List<InetAddress> orderAddresses(String hostname, List<InetAddress> addresses,
+                                                   boolean allowIpv6) throws UnknownHostException {
+        List<InetAddress> ordered = new ArrayList<>(addresses.size());
+        for (InetAddress address : addresses) {
+            if (address instanceof java.net.Inet4Address) ordered.add(address);
+        }
+        if (allowIpv6) {
+            for (InetAddress address : addresses) {
+                if (address instanceof java.net.Inet6Address) ordered.add(address);
+            }
+        }
+        if (ordered.isEmpty()) throw new UnknownHostException(hostname + ": no usable IP address");
+        return ordered;
     }
 
     public byte[] lookupHttpsForwardSync(String hostname) throws Throwable {
+        HttpUrl endpoint = url;
+        if (endpoint == null) throw new UnknownHostException(hostname);
         ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-        byteArrayOutputStream.write(executeRequestsSync(hostname, DnsRecordCodec.TYPE_A));
-        byteArrayOutputStream.write(executeRequestsSync(hostname, DnsRecordCodec.TYPE_AAAA));
+        byteArrayOutputStream.write(executeRequestsSync(endpoint, hostname, DnsRecordCodec.TYPE_A));
+        byteArrayOutputStream.write(executeRequestsSync(endpoint, hostname, DnsRecordCodec.TYPE_AAAA));
         return byteArrayOutputStream.toByteArray();
     }
 
-    private List<InetAddress> lookupHttps(String hostname) throws UnknownHostException {
+    private List<InetAddress> lookupHttps(HttpUrl endpoint, String hostname) throws UnknownHostException {
         List<Call> networkRequests = new ArrayList<>(2);
         List<Exception> failures = new ArrayList<>(2);
         List<InetAddress> results = new ArrayList<>(5);
 
-        buildRequest(hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_A);
+        buildRequest(endpoint, hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_A);
 
         if (includeIPv6) {
-            buildRequest(hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_AAAA);
+            buildRequest(endpoint, hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_AAAA);
         }
 
         executeRequests(hostname, networkRequests, results, failures);
@@ -167,9 +187,9 @@ public class DnsOverHttps implements Dns {
         // return throwBestFailure(hostname, failures);
     }
 
-    private void buildRequest(String hostname, List<Call> networkRequests, List<InetAddress> results,
+    private void buildRequest(HttpUrl endpoint, String hostname, List<Call> networkRequests, List<InetAddress> results,
                               List<Exception> failures, int type) {
-        Request request = buildRequest(hostname, type);
+        Request request = buildRequest(endpoint, hostname, type);
         Response response = getCacheOnlyResponse(request);
 
         if (response != null) {
@@ -179,8 +199,8 @@ public class DnsOverHttps implements Dns {
         }
     }
 
-    private byte[] executeRequestsSync(String hostname, int type) throws IOException {
-        Request request = buildRequest(hostname, type);
+    private byte[] executeRequestsSync(HttpUrl endpoint, String hostname, int type) throws IOException {
+        Request request = buildRequest(endpoint, hostname, type);
         Response response = getCacheOnlyResponse(request);
 
         if (response == null) {
@@ -280,16 +300,16 @@ public class DnsOverHttps implements Dns {
         }
     }
 
-    private Request buildRequest(String hostname, int type) {
+    private Request buildRequest(HttpUrl endpoint, String hostname, int type) {
         Request.Builder requestBuilder = new Request.Builder().header("Accept", DNS_MESSAGE.toString());
 
         ByteString query = DnsRecordCodec.encodeQuery(hostname, type);
 
         if (post) {
-            requestBuilder = requestBuilder.url(url).post(RequestBody.create(DNS_MESSAGE, query));
+            requestBuilder = requestBuilder.url(endpoint).post(RequestBody.create(DNS_MESSAGE, query));
         } else {
             String encoded = query.base64Url().replace("=", "");
-            HttpUrl requestUrl = url.newBuilder().addQueryParameter("dns", encoded).build();
+            HttpUrl requestUrl = endpoint.newBuilder().addQueryParameter("dns", encoded).build();
 
             requestBuilder = requestBuilder.url(requestUrl);
         }

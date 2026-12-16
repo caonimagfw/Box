@@ -57,6 +57,8 @@ public class ConfigTransfer {
             HawkConfig.PLAY_SCALE,
             HawkConfig.IJK_CODEC,
             HawkConfig.DOH_URL,
+            HawkConfig.IPV4_ONLY,
+            HawkConfig.UPDATE_CHECK_ENABLED,
             HawkConfig.PLAY_BUFFER_THREADS,
             HawkConfig.VIDEO_PURIFY,
             HawkConfig.LIVE_PLAYER_TYPE
@@ -105,6 +107,8 @@ public class ConfigTransfer {
         settings.addProperty(HawkConfig.PLAY_SCALE, Hawk.get(HawkConfig.PLAY_SCALE, 0));
         settings.addProperty(HawkConfig.IJK_CODEC, Hawk.get(HawkConfig.IJK_CODEC, "硬解码"));
         settings.addProperty(HawkConfig.DOH_URL, Hawk.get(HawkConfig.DOH_URL, 0));
+        settings.addProperty(HawkConfig.IPV4_ONLY, Hawk.get(HawkConfig.IPV4_ONLY, true));
+        settings.addProperty(HawkConfig.UPDATE_CHECK_ENABLED, Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false));
         settings.addProperty(HawkConfig.PLAY_BUFFER_THREADS, Hawk.get(HawkConfig.PLAY_BUFFER_THREADS, 4));
         settings.addProperty(HawkConfig.VIDEO_PURIFY, Hawk.get(HawkConfig.VIDEO_PURIFY, true));
         settings.addProperty(HawkConfig.LIVE_PLAYER_TYPE, Hawk.get(HawkConfig.LIVE_PLAYER_TYPE, -1));
@@ -224,7 +228,8 @@ public class ConfigTransfer {
                 errors.add("settings 包含不支持的字段: " + key);
                 continue;
             }
-            if (HawkConfig.VIDEO_PURIFY.equals(key)) {
+            if (HawkConfig.VIDEO_PURIFY.equals(key) || HawkConfig.IPV4_ONLY.equals(key)
+                    || HawkConfig.UPDATE_CHECK_ENABLED.equals(key)) {
                 if (val == null || !val.isJsonPrimitive() || !val.getAsJsonPrimitive().isBoolean()) {
                     errors.add("settings." + key + " 必须是布尔值");
                 } else {
@@ -280,8 +285,12 @@ public class ConfigTransfer {
         if (!res.valid) {
             return res;
         }
+        boolean wasIpv4Only = Hawk.get(HawkConfig.IPV4_ONLY, true);
         for (Map.Entry<String, Object> entry : res.valuesToWrite.entrySet()) {
             Hawk.put(entry.getKey(), entry.getValue());
+        }
+        if (wasIpv4Only != Hawk.<Boolean>get(HawkConfig.IPV4_ONLY, true)) {
+            com.github.tvbox.osc.util.OkGoHelper.init();
         }
         return res;
     }

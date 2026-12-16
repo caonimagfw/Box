@@ -728,9 +728,12 @@ public class HomeActivity extends BaseActivity {
         }
     }
 
+    private final com.github.tvbox.osc.util.AppUpdater updater = new com.github.tvbox.osc.util.AppUpdater(this);
+
     @Override
     protected void onResume() {
         super.onResume();
+        updater.onResume();
 
         // takagen99 : Switch to show / hide source title
         SourceBean home = ApiConfig.get().getHomeSourceBean();
@@ -760,6 +763,7 @@ public class HomeActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        updater.onPause();
         mHandler.removeCallbacksAndMessages(null);
     }
 
@@ -888,6 +892,7 @@ public class HomeActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        updater.close();
         EventBus.getDefault().unregister(this);
         AppManager.getInstance().appExit(0);
         ControlManager.get().stopServer();

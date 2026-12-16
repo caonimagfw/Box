@@ -1404,6 +1404,8 @@
 
                 </LinearLayout>
 
+                <include layout="@layout/setting_network_update" />
+
                 <include layout="@layout/setting_github_proxy" />
 
                 <LinearLayout
@@ -1573,9 +1575,16 @@
                                 android:textSize="@dimen/ts_24" />
 
                             <TextView
+                                android:id="@+id/tvCurrentVersion"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1" />
+                                android:layout_marginLeft="@dimen/vs_10"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:gravity="end"
+                                android:singleLine="true"
+                                android:textColor="@android:color/white"
+                                android:textSize="@dimen/ts_18" />
 
                             <TextView
                                 android:layout_width="wrap_content"

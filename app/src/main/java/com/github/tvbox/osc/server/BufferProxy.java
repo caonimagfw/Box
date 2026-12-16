@@ -100,6 +100,7 @@ public class BufferProxy {
         }
 
         boolean isHls = isPurifiedM3u8 || lower.contains(".m3u8") || lower.contains("m3u8");
+        if (isHls && (playerType == 0 || playerType == 1)) return url;
         if (!isHls && playerType == 1 && Hawk.get(HawkConfig.IJK_CACHE_PLAY, false)
                 && (lower.contains(".mp4") || lower.contains(".mkv") || lower.contains(".avi"))) {
             return url;

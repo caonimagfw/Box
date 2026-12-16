@@ -142,6 +142,11 @@ public class RemoteServer extends NanoHTTPD {
                     }
                 }
                 if (fileName.startsWith("/buffer/")) {
+                    if (!"127.0.0.1".equals(session.getRemoteIpAddress())
+                            && !"::1".equals(session.getRemoteIpAddress())
+                            && !"0:0:0:0:0:0:0:1".equals(session.getRemoteIpAddress())) {
+                        return NanoHTTPD.newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Forbidden");
+                    }
                     return BufferProxy.handle(session);
                 }
                 if (fileName.equals("/config")) {
