@@ -30,6 +30,7 @@ import com.github.tvbox.osc.ui.dialog.MediaSettingDialog;
 import com.github.tvbox.osc.ui.dialog.ResetDialog;
 import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
+import com.github.tvbox.osc.util.AppUpdater;
 import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.GitHubProxy;
@@ -862,7 +863,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
 
     }
 
+    private AppUpdater updater;
+
     private void bindNetworkAndUpdates() {
+        updater = new AppUpdater(requireActivity());
+        findViewById(R.id.tvCheckUpdateNow).setOnClickListener(view -> updater.checkNow());
+
         TextView ipv4 = findViewById(R.id.tvIpv4Only);
         ipv4.setText(Hawk.get(HawkConfig.IPV4_ONLY, true)
                 ? R.string.ipv4_only_on : R.string.ipv4_only_off);
@@ -1027,7 +1033,18 @@ public class ModelSettingFragment extends BaseLazyFragment {
     };
 
     @Override
+    protected void onFragmentResume() {
+        updater.resumeInstallIfNeeded();
+    }
+
+    @Override
+    protected void onFragmentPause() {
+        updater.onPause();
+    }
+
+    @Override
     public void onDestroyView() {
+        if (updater != null) updater.close();
         super.onDestroyView();
         SettingActivity.callback = null;
     }
