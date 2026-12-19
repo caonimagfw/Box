@@ -405,7 +405,7 @@ public class PlaybackHttpProxyTest {
 
         String wrap(String path, int threads, long budget) throws IOException {
             return session.wrap(proxy, HttpUrl.parse(url(path)), Collections.singletonMap("X-Source-Token", "source-only"),
-                    upstreamClient, threads, budget, (raw, base) -> {});
+                    upstreamClient, threads, budget, pool, (raw, base) -> {});
         }
 
         Response execute(Request.Builder request) throws IOException {
