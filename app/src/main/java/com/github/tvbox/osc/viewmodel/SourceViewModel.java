@@ -1,9 +1,13 @@
 package com.github.tvbox.osc.viewmodel;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 
+import androidx.annotation.MainThread;
+import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
@@ -53,12 +57,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -74,7 +81,9 @@ public class SourceViewModel extends ViewModel {
     public MutableLiveData<AbsXml> searchResult;
     public MutableLiveData<AbsXml> quickSearchResult;
     public MutableLiveData<AbsXml> detailResult;
-    public MutableLiveData<JSONObject> playResult;
+    private final MutableLiveData<PlayResult> mutablePlayResult = new MutableLiveData<>();
+    public final LiveData<PlayResult> playResult = mutablePlayResult;
+    private final PlayRequests<JSONObject> playRequests;
     private ExecutorService searchExecutorService;
     public Gson gson;
 
@@ -109,7 +118,8 @@ public class SourceViewModel extends ViewModel {
         searchResult = new MutableLiveData<>();
         quickSearchResult = new MutableLiveData<>();
         detailResult = new MutableLiveData<>();
-        playResult = new MutableLiveData<>();
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        playRequests = new PlayRequests<>(runnable -> mainHandler.post(runnable), 15, TimeUnit.SECONDS);
         gson=new Gson();
     }
 
@@ -784,56 +794,146 @@ public class SourceViewModel extends ViewModel {
         }
     }
 
-    // playerContent
-    //开销会不会太大了 参考 FongMi 写法优化 获取播放地址代码
-    public ExecutorService threadPoolGetPlay = null;
+    public static final class PlayResult {
+        public final long sessionId;
+        public final long attemptId;
+        public final JSONObject info;
+        public final Throwable error;
 
-    public void getPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey) {
-        if (threadPoolGetPlay != null) threadPoolGetPlay.shutdownNow();
-        threadPoolGetPlay = Executors.newFixedThreadPool(2);
-        Callable<JSONObject> callable = () -> {
-            if (Thread.currentThread().isInterrupted()) return null;
-            SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
-            int type = sourceBean.getType();
-            JSONObject result = null;
-            if (type == 3) {
-                Spider sp = ApiConfig.get().getCSP(sourceBean);
-                String json = sp.playerContent(playFlag, url, ApiConfig.get().getVipParseFlags());
-                result = new JSONObject(json);
-            } else if (type == 0 || type == 1) {
-                result = new JSONObject();
-                String playUrl = sourceBean.getPlayerUrl().trim();
-                boolean parse = DefaultConfig.isVideoFormat(url) && playUrl.isEmpty();
-                result.put("parse", BooleanUtils.toInteger(!parse));
-                result.put("url", url);
-                result.put("playUrl", playUrl);
-                //直接就有
-            } else if (type == 4) {
-                String extend=sourceBean.getExt();
-                extend=getFixUrl(extend);
-                okhttp3.Response response = OkGo.<String>get(sourceBean.getApi()).params("play", url).params("flag", playFlag).params("extend", extend).tag("play").execute();
-                String json = response.body().string();
-                result = new JSONObject(json);
+        private PlayResult(long sessionId, long attemptId, JSONObject info, Throwable error) {
+            this.sessionId = sessionId;
+            this.attemptId = attemptId;
+            this.info = info;
+            this.error = error;
+        }
+    }
+
+    @MainThread
+    public void getPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey,
+                        long sessionId, long attemptId) {
+        playRequests.start(() -> loadPlay(sourceKey, playFlag, progressKey, url, subtitleKey),
+                (info, error) -> mutablePlayResult.setValue(new PlayResult(sessionId, attemptId, info, error)));
+    }
+
+    @MainThread
+    public void cancelPlay() {
+        playRequests.cancel();
+    }
+
+    private JSONObject loadPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey) throws Exception {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException();
+        }
+        SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
+        if (sourceBean == null) {
+            throw new IllegalStateException("Unknown playback source: " + sourceKey);
+        }
+        int type = sourceBean.getType();
+        JSONObject result;
+        if (type == 3) {
+            Spider sp = ApiConfig.get().getCSP(sourceBean);
+            String json = sp.playerContent(playFlag, url, ApiConfig.get().getVipParseFlags());
+            result = new JSONObject(json);
+        } else if (type == 0 || type == 1) {
+            result = new JSONObject();
+            String playUrl = sourceBean.getPlayerUrl().trim();
+            boolean parse = DefaultConfig.isVideoFormat(url) && playUrl.isEmpty();
+            result.put("parse", BooleanUtils.toInteger(!parse));
+            result.put("url", url);
+            result.put("playUrl", playUrl);
+        } else if (type == 4) {
+            String extend = getFixUrl(sourceBean.getExt());
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException();
             }
-            if (result != null) {
-                result.put("key", url);
-                result.put("proKey", progressKey);
-                result.put("subtKey", subtitleKey);
-                if (!result.has("flag"))
-                    result.put("flag", playFlag);
+            try (okhttp3.Response response = OkGo.<String>get(sourceBean.getApi())
+                    .params("play", url).params("flag", playFlag).params("extend", extend).tag("play").execute()) {
+                if (response.body() == null) {
+                    throw new IllegalStateException("Empty playback response: " + sourceKey);
+                }
+                result = new JSONObject(response.body().string());
             }
-            return result;
-        };
-        threadPoolGetPlay.execute(() -> {
-            Future<JSONObject> future = threadPoolGetPlay.submit(callable);
+        } else {
+            throw new IllegalStateException("Unsupported playback source type: " + type);
+        }
+        result.put("key", url);
+        result.put("proKey", progressKey);
+        result.put("subtKey", subtitleKey);
+        if (!result.has("flag")) {
+            result.put("flag", playFlag);
+        }
+        return result;
+    }
+
+    static final class PlayRequests<T> {
+        interface ResultCallback<T> {
+            void onResult(T value, Throwable error);
+        }
+
+        private final Executor mainExecutor;
+        private final long timeout;
+        private final TimeUnit timeoutUnit;
+        private FutureTask<T> currentTask;
+        private ExecutorService currentExecutor;
+
+        PlayRequests(Executor mainExecutor, long timeout, TimeUnit timeoutUnit) {
+            this.mainExecutor = mainExecutor;
+            this.timeout = timeout;
+            this.timeoutUnit = timeoutUnit;
+        }
+
+        @MainThread
+        void start(Callable<T> load, ResultCallback<T> callback) {
+            cancel();
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            FutureTask<T> task = new FutureTask<>(load);
+            currentTask = task;
+            currentExecutor = executor;
+            executor.execute(task);
+            executor.execute(() -> awaitResult(executor, task, callback));
+        }
+
+        @MainThread
+        void cancel() {
+            FutureTask<T> task = currentTask;
+            ExecutorService executor = currentExecutor;
+            currentTask = null;
+            currentExecutor = null;
+            if (task != null) {
+                task.cancel(true);
+                executor.shutdownNow();
+            }
+        }
+
+        private void awaitResult(ExecutorService executor, FutureTask<T> task, ResultCallback<T> callback) {
+            T value = null;
+            Throwable error = null;
             try {
-                JSONObject jsonObject = future.get(15, TimeUnit.SECONDS);
-                playResult.postValue(jsonObject);
-            } catch (Throwable e) {
-                e.printStackTrace();
-                playResult.postValue(null);
+                value = task.get(timeout, timeoutUnit);
+            } catch (CancellationException ignored) {
+                return;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (TimeoutException timedOut) {
+                task.cancel(true);
+                error = timedOut;
+            } catch (ExecutionException failed) {
+                error = failed.getCause();
+            } finally {
+                executor.shutdown();
             }
-        });
+            T result = value;
+            Throwable failure = error;
+            mainExecutor.execute(() -> {
+                if (currentTask != task) {
+                    return;
+                }
+                currentTask = null;
+                currentExecutor = null;
+                callback.onResult(result, failure);
+            });
+        }
     }
     private static final ConcurrentHashMap<String, String> extendCache = new ConcurrentHashMap<>();
     private static final ExecutorService fixUrlExecutor = Executors.newCachedThreadPool();
@@ -873,7 +973,11 @@ public class SourceViewModel extends ViewModel {
             te.printStackTrace();
             future.cancel(true);
             return extend;
-        } catch (Exception e) {
+        } catch (InterruptedException interrupted) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            return extend;
+        } catch (ExecutionException e) {
             e.printStackTrace();
             return extend;
         }
@@ -1299,17 +1403,7 @@ public class SourceViewModel extends ViewModel {
 
     @Override
     protected void onCleared() {
+        cancelPlay();
         super.onCleared();
-        closeExecutor(threadPoolGetPlay);
-
-    }
-
-    private void closeExecutor(ExecutorService executorService) {
-        if (executorService != null) {
-            try {
-                executorService.shutdownNow();
-            } catch (Throwable ignored) {
-            }
-        }
     }
 }

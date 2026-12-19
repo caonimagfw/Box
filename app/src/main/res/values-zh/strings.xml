@@ -118,6 +118,8 @@
     <string name="update_download">下载更新</string>
     <string name="update_downloaded_bytes">已下载 %1$d 字节</string>
     <string name="update_failed">无法下载或安装更新。</string>
+    <string name="system_recovery_retrying">正在恢复播放…</string>
+    <string name="system_recovery_failed">播放失败，已自动尝试 %1$d 次。可手动刷新、换线路或换播放器。</string>
     <string name="dia_github_proxy">请选择 GitHub 加速地址</string>
     <string name="dia_buffer_threads">请选择并发缓冲线程数</string>
     <string name="dia_locale">请选择应用语言</string>

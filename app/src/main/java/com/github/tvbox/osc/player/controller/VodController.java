@@ -150,7 +150,9 @@ public class VodController extends BaseController {
                         updateDanmuBtn();
                         showLockView();
 
-                        if (isKeyUp) {
+                        if (msg.arg1 == 1) {
+                            mPlayerRetry.requestFocus();
+                        } else if (isKeyUp) {
                             mPlayerTimeStartBtn.requestFocus();
                             isKeyUp = false;
                         } else {
@@ -1381,6 +1383,13 @@ public class VodController extends BaseController {
 
     boolean isBottomVisible() {
         return mBottomRoot != null && mBottomRoot.getVisibility() == VISIBLE;
+    }
+
+    public void showPlaybackRecoveryActions() {
+        mHandler.removeMessages(1002);
+        mHandler.removeMessages(1003);
+        mHandler.removeCallbacks(mHideBottomRunnable);
+        mHandler.obtainMessage(1002, 1, 0).sendToTarget();
     }
 
     void showBottom() {

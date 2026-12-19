@@ -118,6 +118,8 @@
     <string name="update_download">Download update</string>
     <string name="update_downloaded_bytes">Downloaded %1$d bytes</string>
     <string name="update_failed">Could not download or install the update.</string>
+    <string name="system_recovery_retrying">Restoring playback…</string>
+    <string name="system_recovery_failed">Playback failed. Automatic attempts: %1$d. Try refreshing or choosing another source or player.</string>
     <string name="dia_github_proxy">Select GitHub proxy address</string>
     <string name="dia_buffer_threads">Select Buffer Threads</string>
     <string name="dia_locale">Select Language</string>

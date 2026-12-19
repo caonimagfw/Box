@@ -81,10 +81,10 @@ public class SegmentPrefetcher {
             schedulePrefetch(next);
         }
 
-        SlabPool.SlabBuffer ready = cachedSegments.get(index);
-        if (ready != null && !ready.isReleased()) {
+        NanoHTTPD.Response cached = buildSlabResponse(cachedSegments.get(index));
+        if (cached != null) {
             cacheHits.incrementAndGet();
-            return buildSlabResponse(ready);
+            return cached;
         }
 
         Future<SlabPool.SlabBuffer> future = inflight.get(index);
@@ -93,9 +93,8 @@ public class SegmentPrefetcher {
             try {
                 SlabPool.SlabBuffer buf = future.get(20, TimeUnit.SECONDS);
                 recordWait(System.currentTimeMillis() - waitStart);
-                if (buf != null && !buf.isReleased()) {
-                    return buildSlabResponse(buf);
-                }
+                NanoHTTPD.Response prefetched = buildSlabResponse(buf);
+                if (prefetched != null) return prefetched;
             } catch (Throwable t) {
                 recordWait(System.currentTimeMillis() - waitStart);
                 LOG.e("BufferProxy[" + sid + "] seg=" + index + " wait failed: " + t.getMessage());
@@ -111,7 +110,8 @@ public class SegmentPrefetcher {
             if (old != null && old != fetched) {
                 old.release();
             }
-            return buildSlabResponse(fetched);
+            NanoHTTPD.Response buffered = buildSlabResponse(fetched);
+            if (buffered != null) return buffered;
         }
 
         passthroughCount.incrementAndGet();
@@ -119,8 +119,10 @@ public class SegmentPrefetcher {
     }
 
     private NanoHTTPD.Response buildSlabResponse(SlabPool.SlabBuffer buf) {
+        InputStream stream = buf == null ? null : buf.tryOpenStream();
+        if (stream == null) return null;
         NanoHTTPD.Response resp = NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, "video/MP2T", buf.openStream(), buf.size());
+                NanoHTTPD.Response.Status.OK, "video/MP2T", stream, buf.size());
         resp.addHeader("Accept-Ranges", "none");
         return resp;
     }
@@ -161,8 +163,8 @@ public class SegmentPrefetcher {
         for (int attempt = 0; attempt < 2; attempt++) {
             if (closed) return null;
             Call call = null;
-            List<byte[]> slabs = new ArrayList<>();
-            try {
+            try (SlabPool.BufferWriter writer = new SlabPool.BufferWriter(slabPool, MAX_SINGLE_SEGMENT_BYTES,
+                    () -> acquireSlabForSegment(index, urgent))) {
                 OkHttpClient client = OkGoHelper.getDefaultClient();
                 Request req = buildRequest(url);
                 call = client.newCall(req);
@@ -180,44 +182,14 @@ public class SegmentPrefetcher {
                     }
                     InputStream is = body.byteStream();
                     byte[] ioBuf = new byte[IO_BUF_SIZE];
-                    int total = 0;
-                    byte[] curSlab = null;
-                    int curOffset = 0;
-
-                    int read;
-                    while ((read = is.read(ioBuf)) != -1) {
-                        if (closed) {
-                            slabPool.releaseAll(slabs);
-                            return null;
-                        }
-                        if (total + read > MAX_SINGLE_SEGMENT_BYTES) {
-                            slabPool.releaseAll(slabs);
-                            return null;
-                        }
-                        int srcPos = 0;
-                        while (srcPos < read) {
-                            if (curSlab == null || curOffset >= curSlab.length) {
-                                curSlab = acquireSlabForSegment(index, urgent);
-                                if (curSlab == null) {
-                                    slabPool.releaseAll(slabs);
-                                    return null;
-                                }
-                                slabs.add(curSlab);
-                                curOffset = 0;
-                            }
-                            int copy = Math.min(read - srcPos, curSlab.length - curOffset);
-                            System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
-                            curOffset += copy;
-                            srcPos += copy;
-                            total += copy;
-                        }
+                    for (int read; (read = is.read(ioBuf)) != -1; ) {
+                        if (closed || !writer.append(ioBuf, 0, read)) return null;
                     }
-                    return new SlabPool.SlabBuffer(slabPool, slabs, total);
+                    return writer.finish();
                 } finally {
                     resp.close();
                 }
             } catch (Throwable t) {
-                slabPool.releaseAll(slabs);
                 if (!closed) {
                     LOG.e("BufferProxy[" + sid + "] seg=" + index + " attempt=" + (attempt + 1)
                             + " url=" + url + " err=" + t.getMessage());

@@ -21,6 +21,7 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     @Nullable
     private AbstractPlayer mMediaPlayer;
     private Surface mSurface;
+    private boolean released;
 
     public TextureRenderView(Context context) {
         super(context);
@@ -68,11 +69,18 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public void release() {
-        if (mSurface != null)
+        if (released) return;
+        released = true;
+        mMediaPlayer = null;
+        setSurfaceTextureListener(null);
+        if (mSurface != null) {
             mSurface.release();
-
-        if (mSurfaceTexture != null)
+            mSurface = null;
+        }
+        if (mSurfaceTexture != null) {
             mSurfaceTexture.release();
+            mSurfaceTexture = null;
+        }
     }
 
     @Override
@@ -83,6 +91,7 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
+        if (released) return;
         if (mSurfaceTexture != null) {
             setSurfaceTexture(mSurfaceTexture);
         } else {

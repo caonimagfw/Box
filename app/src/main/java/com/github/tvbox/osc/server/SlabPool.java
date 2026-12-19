@@ -131,6 +131,7 @@ public class SlabPool {
         private final List<byte[]> slabs;
         private final int totalBytes;
         private volatile boolean released = false;
+        private int readers;
 
         public SlabBuffer(SlabPool pool, List<byte[]> slabs, int totalBytes) {
             this.pool = pool;
@@ -149,43 +150,106 @@ public class SlabPool {
         public synchronized void release() {
             if (!released) {
                 released = true;
+                releaseIfUnused();
+            }
+        }
+
+        private synchronized void readerClosed() {
+            readers--;
+            releaseIfUnused();
+        }
+
+        private void releaseIfUnused() {
+            if (released && readers == 0) {
                 pool.releaseAll(slabs);
                 slabs.clear();
             }
         }
 
         public InputStream openStream() {
-            if (released || totalBytes <= 0) {
-                return new ByteArrayInputStream(new byte[0]);
-            }
-            final List<byte[]> snapshot;
-            synchronized (this) {
-                if (released) {
-                    return new ByteArrayInputStream(new byte[0]);
+            InputStream stream = tryOpenStream();
+            return stream != null ? stream : new ByteArrayInputStream(new byte[0]);
+        }
+
+        synchronized InputStream tryOpenStream() {
+            if (released) return null;
+            if (totalBytes <= 0) return new ByteArrayInputStream(new byte[0]);
+            readers++;
+            return new SlabInputStream(slabs, totalBytes, this::readerClosed);
+        }
+    }
+
+    interface SlabAcquirer {
+        byte[] acquire() throws InterruptedException;
+    }
+
+    static final class BufferWriter implements AutoCloseable {
+        private final SlabPool pool;
+        private final int limit;
+        private final SlabAcquirer acquirer;
+        private final List<byte[]> slabs = new ArrayList<>();
+        private int size;
+
+        BufferWriter(SlabPool pool, int limit, SlabAcquirer acquirer) {
+            this.pool = pool;
+            this.limit = limit;
+            this.acquirer = acquirer;
+        }
+
+        boolean append(byte[] bytes, int offset, int count) throws InterruptedException {
+            if (count > limit - size) return false;
+            while (count > 0) {
+                int slabOffset = size % pool.slabSize;
+                if (slabOffset == 0) {
+                    byte[] slab = acquirer.acquire();
+                    if (slab == null) return false;
+                    slabs.add(slab);
                 }
-                snapshot = new ArrayList<>(slabs);
+                int copy = Math.min(count, pool.slabSize - slabOffset);
+                System.arraycopy(bytes, offset, slabs.get(slabs.size() - 1), slabOffset, copy);
+                size += copy;
+                offset += copy;
+                count -= copy;
             }
-            return new SlabInputStream(snapshot, totalBytes);
+            return true;
+        }
+
+        SlabBuffer finish() {
+            SlabBuffer buffer = new SlabBuffer(pool, slabs, size);
+            slabs.clear();
+            return buffer;
+        }
+
+        @Override public void close() {
+            pool.releaseAll(slabs);
+            slabs.clear();
         }
     }
 
     private static class SlabInputStream extends InputStream {
         private final List<byte[]> slabs;
         private final int totalBytes;
+        private final Runnable onClose;
+        private boolean closed;
         private int globalPos = 0;
         private int slabIdx = 0;
         private int slabOffset = 0;
 
-        SlabInputStream(List<byte[]> slabs, int totalBytes) {
+        SlabInputStream(List<byte[]> slabs, int totalBytes, Runnable onClose) {
             this.slabs = slabs;
             this.totalBytes = totalBytes;
+            this.onClose = onClose;
+        }
+
+        @Override public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            onClose.run();
         }
 
         @Override
-        public int read() {
-            if (globalPos >= totalBytes || slabIdx >= slabs.size()) {
-                return -1;
-            }
+        public synchronized int read() {
+            if (closed || globalPos >= totalBytes || slabIdx >= slabs.size()) return -1;
             byte[] cur = slabs.get(slabIdx);
             int val = cur[slabOffset++] & 0xFF;
             globalPos++;
@@ -193,17 +257,16 @@ public class SlabPool {
                 slabIdx++;
                 slabOffset = 0;
             }
+            if (globalPos == totalBytes) close();
             return val;
         }
 
         @Override
-        public int read(byte[] b, int off, int len) {
-            if (len == 0) {
-                return 0;
-            }
-            if (globalPos >= totalBytes || slabIdx >= slabs.size()) {
-                return -1;
-            }
+        public synchronized int read(byte[] b, int off, int len) {
+            if (b == null) throw new NullPointerException();
+            if (off < 0 || len < 0 || len > b.length - off) throw new IndexOutOfBoundsException();
+            if (len == 0) return 0;
+            if (closed || globalPos >= totalBytes || slabIdx >= slabs.size()) return -1;
             int remainingTotal = totalBytes - globalPos;
             int toCopy = Math.min(len, remainingTotal);
             int copied = 0;
@@ -220,6 +283,7 @@ public class SlabPool {
                     slabOffset = 0;
                 }
             }
+            if (globalPos == totalBytes) close();
             return copied;
         }
     }
