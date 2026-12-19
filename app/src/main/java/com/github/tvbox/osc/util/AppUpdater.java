@@ -62,7 +62,7 @@ public final class AppUpdater {
     private volatile Call verificationCall;
     private volatile boolean closed;
     private boolean foreground;
-    private boolean checking;
+    private Runnable checkTimeout;
     private File pendingInstall;
     private boolean awaitingInstallPermission;
     private ProgressDialog progress;
@@ -72,42 +72,72 @@ public final class AppUpdater {
         this.activity = activity;
     }
 
-    public void onResume() {
+    public void resumeInstallIfNeeded() {
         foreground = true;
         if (pendingInstall != null) resumeInstall();
-        if (checking || !Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false)) return;
+    }
+
+    public void onResume() {
+        resumeInstallIfNeeded();
+        if (checkTimeout != null || !Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false)) return;
         String name = updateAssetName();
         if (name == null) return;
         SharedPreferences state = activity.getSharedPreferences("release_check", Activity.MODE_PRIVATE);
         String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
         if (today.equals(state.getString("attempt_day", ""))) return;
         state.edit().putString("attempt_day", today).apply();
-        checking = true;
-        long deadline = SystemClock.elapsedRealtime() + CHECK_TIMEOUT_MS;
+        startCheck(name, false);
+    }
+
+    public void checkNow() {
+        if (!isForeground() || checkTimeout != null) return;
+        String name = updateAssetName();
+        if (name == null) {
+            Toast.makeText(activity, R.string.update_unsupported, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show();
+        startCheck(name, true);
+    }
+
+    private void startCheck(String name, boolean manual) {
         String proxy = Hawk.get(HawkConfig.GITHUB_PROXY_ENABLED, false) ? GitHubProxy.selectedAddress() : null;
         OkHttpClient client = newClient();
+        long deadline = SystemClock.elapsedRealtime() + CHECK_TIMEOUT_MS;
+        Runnable timeout = () -> {
+            checkTimeout = null;
+            Call call = checkCall;
+            if (call != null) call.cancel();
+            if (manual && isForeground()) Toast.makeText(activity, R.string.update_timeout, Toast.LENGTH_SHORT).show();
+        };
+        checkTimeout = timeout;
+        main.postDelayed(timeout, CHECK_TIMEOUT_MS);
         worker.execute(() -> {
             Release result = null;
+            int message = R.string.update_latest;
             try {
                 result = findRelease(client, name, proxy, deadline);
-            } catch (Exception ignored) {
-                // Automatic checks must never interrupt playback or startup.
+            } catch (java.io.InterruptedIOException e) {
+                message = R.string.update_timeout;
+            } catch (Exception e) {
+                message = R.string.update_check_failed;
             }
             Release release = result;
+            int status = message;
             main.post(() -> {
-                checking = false;
-                if (release != null && isForeground() && SystemClock.elapsedRealtime() < deadline
-                        && Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false)) {
+                if (checkTimeout != timeout) return;
+                main.removeCallbacks(timeout);
+                checkTimeout = null;
+                if (!isForeground() || (!manual && !Hawk.get(HawkConfig.UPDATE_CHECK_ENABLED, false))) return;
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    timeout.run();
+                } else if (release != null) {
                     showOffer(client, release, proxy);
+                } else if (manual) {
+                    Toast.makeText(activity, status, Toast.LENGTH_SHORT).show();
                 }
             });
         });
-        main.postDelayed(() -> {
-            if (checking) {
-                Call call = checkCall;
-                if (call != null) call.cancel();
-            }
-        }, CHECK_TIMEOUT_MS);
     }
 
     private static OkHttpClient newClient() {
@@ -135,7 +165,9 @@ public final class AppUpdater {
             try (Response response = call.execute()) {
                 ResponseBody body = response.body();
                 if (!response.isSuccessful() || body == null
-                        || (proxy == null && !url.equals(response.request().url()))) return null;
+                        || (proxy == null && !url.equals(response.request().url()))) {
+                    throw new IOException("Invalid release response: HTTP " + response.code());
+                }
                 JSONArray releases = new JSONArray(body.string());
                 for (int i = 0; i < releases.length(); i++) {
                     Release candidate = parseRelease(releases.optJSONObject(i), apkName,
@@ -392,7 +424,10 @@ public final class AppUpdater {
 
     public void close() {
         closed = true;
-        if (checkCall != null) checkCall.cancel();
+        if (checkTimeout != null) main.removeCallbacks(checkTimeout);
+        checkTimeout = null;
+        Call call = checkCall;
+        if (call != null) call.cancel();
         if (downloadCall != null) cancelDownload(downloadCall);
         if (progress != null) progress.dismiss();
         if (pendingInstall != null) pendingInstall.delete();

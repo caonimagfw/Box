@@ -75,7 +75,8 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     @Override
     public void release() {
-
+        mMediaPlayer = null;
+        getHolder().removeCallback(this);
     }
 
     @Override

@@ -65,4 +65,34 @@ public class SlabPoolTest {
         assertEquals(0, pool.getInUseCount());
         assertEquals(2, pool.getFreeCount());
     }
+
+    @Test
+    public void testEvictionWaitsForAllReadersWithoutReusingSlabs() throws Exception {
+        SlabPool pool = new SlabPool(4, 1);
+        byte[] slab = pool.tryAcquire();
+        System.arraycopy(new byte[]{11, 22, 33, 44}, 0, slab, 0, 4);
+        SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(pool, Arrays.asList(slab), 4);
+        try (InputStream complete = buffer.tryOpenStream(); InputStream partial = buffer.tryOpenStream()) {
+            assertEquals(11, partial.read());
+            buffer.release();
+            buffer.release();
+            assertNull(buffer.tryOpenStream());
+            assertNull(pool.tryAcquire());
+            assertEquals(22, partial.read());
+            partial.close();
+            partial.close();
+            assertNull(pool.tryAcquire());
+            byte[] bytes = new byte[4];
+            assertEquals(4, complete.read(bytes));
+            assertArrayEquals(new byte[]{11, 22, 33, 44}, bytes);
+            assertEquals(0, pool.getInUseCount());
+            byte[] reused = pool.tryAcquire();
+            assertTrue(slab == reused);
+            Arrays.fill(reused, (byte) 99);
+            assertEquals(-1, complete.read());
+            assertEquals(-1, partial.read());
+            pool.release(reused);
+        }
+        assertEquals(1, pool.getFreeCount());
+    }
 }

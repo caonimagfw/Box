@@ -28,6 +28,10 @@ public class BufferProxy {
     private static final AtomicLong SID_GEN = new AtomicLong(1);
     private static volatile ProxySession currentSession = null;
 
+    static SlabPool sharedSlabPool() {
+        return SLAB_POOL;
+    }
+
     private static class ProxySession {
         final String sid;
         final String originUrl;
@@ -68,7 +72,7 @@ public class BufferProxy {
     /**
      * Pure URL rewrite on UI thread; never performs network I/O.
      */
-    public static String wrap(String url, Map<String, String> headers, int playerType) {
+    public static synchronized String wrap(String url, Map<String, String> headers, int playerType) {
         if (url == null || url.isEmpty()) return url;
         int threads = Hawk.get(HawkConfig.PLAY_BUFFER_THREADS, 4);
         if (threads <= 0) {
@@ -100,7 +104,10 @@ public class BufferProxy {
         }
 
         boolean isHls = isPurifiedM3u8 || lower.contains(".m3u8") || lower.contains("m3u8");
-        if (isHls && (playerType == 0 || playerType == 1)) return url;
+        if (isHls && (playerType == 0 || playerType == 1)) {
+            logDebugBypass("hls_player_type", playerType);
+            return url;
+        }
         if (!isHls && playerType == 1 && Hawk.get(HawkConfig.IJK_CACHE_PLAY, false)
                 && (lower.contains(".mp4") || lower.contains(".mkv") || lower.contains(".avi"))) {
             return url;
@@ -270,7 +277,14 @@ public class BufferProxy {
         return rs.serve(session);
     }
 
-    public static void release() {
+    public static synchronized void releasePlaybackUrl(String url) {
+        ProxySession session = currentSession;
+        if (session != null && url != null && url.startsWith(session.localPrefix)) {
+            release();
+        }
+    }
+
+    public static synchronized void release() {
         ProxySession old = currentSession;
         currentSession = null;
         if (old != null) {

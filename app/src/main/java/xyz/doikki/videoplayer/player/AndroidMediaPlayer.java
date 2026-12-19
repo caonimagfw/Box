@@ -31,6 +31,22 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     private int mBufferedPercent;
     protected Context mAppContext;
     private boolean mIsPreparing;
+    private boolean renderedVideo;
+    private boolean startedAudioOnly;
+    private boolean unsupportedMedia;
+    private boolean transientReadError;
+
+    public boolean hasStartedPlayback() {
+        return renderedVideo || startedAudioOnly;
+    }
+
+    public boolean isUnsupportedMedia() {
+        return unsupportedMedia;
+    }
+
+    public boolean isTransientReadError() {
+        return transientReadError;
+    }
     private int mBufferingStartCount;
     private int mBufferingEndCount;
     private long mBufferingStartElapsedMs;
@@ -56,10 +72,22 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     private final com.github.tvbox.osc.server.PlaybackHttpProxy.Session playbackSource =
             new com.github.tvbox.osc.server.PlaybackHttpProxy.Session();
 
+    private int hlsPrefetchThreads;
+    private long recoveryBudgetMillis = -1;
+
+    public void configureVodPrefetch(int threads, long recoveryBudgetMillis) {
+        hlsPrefetchThreads = threads;
+        this.recoveryBudgetMillis = recoveryBudgetMillis;
+    }
+
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
+        renderedVideo = false;
+        startedAudioOnly = false;
+        unsupportedMedia = false;
+        transientReadError = false;
         try {
-            String source = playbackSource.wrap(path, headers);
+            String source = playbackSource.wrap(path, headers, hlsPrefetchThreads, recoveryBudgetMillis);
             mMediaPlayer.setDataSource(mAppContext, Uri.parse(source), path != null && path.equals(source) ? headers : null);
         } catch (Exception e) {
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
@@ -145,18 +173,24 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     @Override
     public void release() {
         playbackSource.close();
-        if (BuildConfig.DEBUG && mMediaPlayer != null) {
-            logDebugMetricsSummary(mMediaPlayer);
-        }
-        mMediaPlayer.setOnErrorListener(null);
-        mMediaPlayer.setOnCompletionListener(null);
-        mMediaPlayer.setOnInfoListener(null);
-        mMediaPlayer.setOnBufferingUpdateListener(null);
-        mMediaPlayer.setOnPreparedListener(null);
-        mMediaPlayer.setOnVideoSizeChangedListener(null);
-        stop();
-        final MediaPlayer mediaPlayer = mMediaPlayer;
+        MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
+        if (mediaPlayer == null) return;
+        if (BuildConfig.DEBUG) {
+            logDebugMetricsSummary(mediaPlayer);
+        }
+        mediaPlayer.setOnErrorListener(null);
+        mediaPlayer.setOnCompletionListener(null);
+        mediaPlayer.setOnInfoListener(null);
+        mediaPlayer.setOnBufferingUpdateListener(null);
+        mediaPlayer.setOnPreparedListener(null);
+        mediaPlayer.setOnVideoSizeChangedListener(null);
+        try {
+            mediaPlayer.stop();
+        } catch (IllegalStateException ignored) {
+            // stop() 拒绝空闲或错误状态；仍需释放资源。
+            // https://developer.android.com/reference/android/media/MediaPlayer#stop()
+        }
         new Thread() {
             @Override
             public void run() {
@@ -250,17 +284,36 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public boolean onError(MediaPlayer mp, int what, int extra) {
+        if (mp != mMediaPlayer) return true;
+        unsupportedMedia = what == MediaPlayer.MEDIA_ERROR_UNSUPPORTED || extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED
+                || what == MediaPlayer.MEDIA_ERROR_MALFORMED || extra == MediaPlayer.MEDIA_ERROR_MALFORMED;
+        transientReadError = what == MediaPlayer.MEDIA_ERROR_IO || extra == MediaPlayer.MEDIA_ERROR_IO
+                || what == MediaPlayer.MEDIA_ERROR_TIMED_OUT || extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT;
+        if (BuildConfig.DEBUG) {
+            LOG.i("SystemPlayerError player=" + System.identityHashCode(this) + " elapsedMs="
+                    + SystemClock.elapsedRealtime() + " what=" + what + " extra=" + extra);
+        }
         mPlayerEventListener.onError(-1, "未知播放错误");
         return true;
     }
 
     @Override
     public void onCompletion(MediaPlayer mp) {
+        if (mp != mMediaPlayer) return;
+        if (recoveryBudgetMillis >= 0 && !hasStartedPlayback()) {
+            mPlayerEventListener.onError(-1, "未知播放错误");
+            return;
+        }
         mPlayerEventListener.onCompletion();
     }
 
     @Override
     public boolean onInfo(MediaPlayer mp, int what, int extra) {
+        if (mp != mMediaPlayer) return true;
+        if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+            renderedVideo = true;
+            playbackSource.clearHlsRecoveryDeadline();
+        }
         if (BuildConfig.DEBUG) {
             if (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START) {
                 mBufferingStartCount++;
@@ -317,7 +370,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             } catch (Throwable ignored) {
             }
         }
-        LOG.i("SystemPlayerMetrics buf701=" + mBufferingStartCount
+        LOG.i("SystemPlayerMetrics player=" + System.identityHashCode(this)
+                + " buf701=" + mBufferingStartCount
                 + " buf702=" + mBufferingEndCount
                 + " bufMs=" + mBufferingTotalMs
                 + " frames=" + frames
@@ -333,11 +387,35 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void onPrepared(MediaPlayer mp) {
+        if (mp != mMediaPlayer) return;
         mPlayerEventListener.onPrepared();
-        start();
+        if (mp != mMediaPlayer) return;
+        try {
+            mp.start();
+        } catch (IllegalStateException e) {
+            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            return;
+        }
+        if (mp != mMediaPlayer) return;
         // 修复播放纯音频时状态出错问题
         if (!isVideo()) {
+            startedAudioOnly = isAudioOnlyPlaying(mp);
+            if (startedAudioOnly) playbackSource.clearHlsRecoveryDeadline();
             mPlayerEventListener.onInfo(AbstractPlayer.MEDIA_INFO_RENDERING_START, 0);
+        }
+    }
+
+    private boolean isAudioOnlyPlaying(MediaPlayer player) {
+        try {
+            if (!player.isPlaying()) return false;
+            boolean audio = false;
+            for (MediaPlayer.TrackInfo track : player.getTrackInfo()) {
+                if (track.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO) return false;
+                audio |= track.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO;
+            }
+            return audio;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -358,6 +436,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
+        if (mp != mMediaPlayer) return;
         int videoWidth = mp.getVideoWidth();
         int videoHeight = mp.getVideoHeight();
         if (videoWidth != 0 && videoHeight != 0) {

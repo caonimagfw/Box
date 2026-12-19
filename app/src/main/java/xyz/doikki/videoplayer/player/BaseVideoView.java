@@ -14,6 +14,7 @@ import android.os.Message;
 import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,6 +24,7 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.R;
 
 import java.io.IOException;
@@ -89,6 +91,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public static final int STATE_BUFFERED = 7;
     public static final int STATE_START_ABORT = 8;//开始播放中止
     protected int mCurrentPlayState = STATE_IDLE;//当前播放器的状态
+    private long prepareGeneration;
 
     public static final int PLAYER_NORMAL = 10;        // 普通播放器
     public static final int PLAYER_FULL_SCREEN = 11;   // 全屏播放器
@@ -222,7 +225,10 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             mPlayFromZeroPosition = false;
         }
         initPlayer();
+        P player = mMediaPlayer;
+        long generation = prepareGeneration;
         addDisplay();
+        if (!isCurrentPreparation(player, generation)) return false;
         startPrepare(false);
         return true;
     }
@@ -287,6 +293,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         }
         mRenderView = mRenderViewFactory.createRenderView(getContext());
         mRenderView.attachToPlayer(mMediaPlayer);
+        if (BuildConfig.DEBUG) {
+            Log.i("TVBox", "PlayerRender player=" + System.identityHashCode(mMediaPlayer)
+                    + " core=" + mMediaPlayer.getClass().getSimpleName()
+                    + " render=" + mRenderView.getClass().getSimpleName());
+        }
         LayoutParams params = new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -298,16 +309,30 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 开始准备播放（直接播放）
      */
     protected void startPrepare(boolean reset) {
+        P player = mMediaPlayer;
+        long generation = ++prepareGeneration;
         if (reset) {
-            mMediaPlayer.reset();
+            player.reset();
+            if (!isCurrentPreparation(player, generation)) return;
             //重新设置option，media player reset之后，option会失效
             setOptions();
+            if (!isCurrentPreparation(player, generation)) return;
         }
-        if (prepareDataSource()) {
-            mMediaPlayer.prepareAsync();
+        if (!prepareDataSource() || !isCurrentPreparation(player, generation)) return;
+
+        int previousState = mCurrentPlayState;
+        player.prepareAsync();
+        if (!isCurrentPreparation(player, generation)) return;
+        if (mCurrentPlayState == previousState) {
             setPlayState(STATE_PREPARING);
+        }
+        if (isCurrentPreparation(player, generation)) {
             setPlayerState(isFullScreen() ? PLAYER_FULL_SCREEN : isTinyScreen() ? PLAYER_TINY_SCREEN : PLAYER_NORMAL);
         }
+    }
+
+    private boolean isCurrentPreparation(P player, long generation) {
+        return mMediaPlayer == player && prepareGeneration == generation;
     }
 
     /**
@@ -372,7 +397,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 释放播放器
      */
     public void release() {
-        if (!isInIdleState()) {
+        prepareGeneration++;
+        if (!isInIdleState() || mMediaPlayer != null) {
             //释放播放器
             if (mMediaPlayer != null) {
                 mMediaPlayer.release();
@@ -454,8 +480,12 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         if (resetPosition) {
             mCurrentPosition = 0;
         }
+        P player = mMediaPlayer;
+        long generation = prepareGeneration;
         addDisplay();
-        startPrepare(true);
+        if (isCurrentPreparation(player, generation)) {
+            startPrepare(true);
+        }
     }
 
     /**
@@ -553,6 +583,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onInfo(int what, int extra) {
+        if (BuildConfig.DEBUG && (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START
+                || what == AbstractPlayer.MEDIA_INFO_BUFFERING_END
+                || what == AbstractPlayer.MEDIA_INFO_RENDERING_START)) {
+            Log.i("TVBox", "PlayerInfo player=" + System.identityHashCode(mMediaPlayer) + " what=" + what);
+        }
         switch (what) {
             case AbstractPlayer.MEDIA_INFO_BUFFERING_START:
                 setPlayState(STATE_BUFFERING);
@@ -575,10 +610,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onError(int code, String msg) {
+        long generation = ++prepareGeneration;
         mPlayerContainer.setKeepScreenOn(false);
         setPlayState(STATE_ERROR);
 
-        if (mHandler != null) {
+        if (mHandler != null && prepareGeneration == generation) {
             Message sendmsg = Message.obtain();
             sendmsg.what = 300;
             sendmsg.obj = msg;

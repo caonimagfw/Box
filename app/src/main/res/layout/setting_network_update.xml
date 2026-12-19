@@ -32,4 +32,18 @@
         android:paddingLeft="@dimen/vs_20"
         android:textColor="@android:color/white"
         android:textSize="@dimen/ts_24" />
+
+    <TextView
+        android:id="@+id/tvCheckUpdateNow"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_marginLeft="@dimen/vs_5"
+        android:layout_marginRight="@dimen/vs_5"
+        android:layout_weight="1"
+        android:background="@drawable/shape_setting_model_focus"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="@string/update_check_now"
+        android:textColor="@android:color/white"
+        android:textSize="@dimen/ts_24" />
 </LinearLayout>
