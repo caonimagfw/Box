@@ -50,6 +50,12 @@ public class PlaybackHttpProxyTest {
             fixture.routes.put("/master/high.m3u8", request -> manifest(media("", "../segments/one.ts", "../segments/two.ts")));
             fixture.routes.put("/segments/one.ts", request -> {
                 assertFalse(request.getHeaders().containsKey("x-source-token"));
+                if (request.getMethod() == NanoHTTPD.Method.HEAD) {
+                    // NanoHTTPD 2.3.1 does not suppress HEAD bodies, which would corrupt the next response.
+                    // https://github.com/NanoHttpd/nanohttpd/blob/nanohttpd-project-2.3.1/core/src/main/java/fi/iki/elonen/NanoHTTPD.java#L1648
+                    return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
+                            TS_TYPE, new ByteArrayInputStream(new byte[0]), TS.length);
+                }
                 if (request.getHeaders().containsKey("range")) {
                     assertEquals("\"segment-v1\"", request.getHeaders().get("if-range"));
                     NanoHTTPD.Response part = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.PARTIAL_CONTENT,
