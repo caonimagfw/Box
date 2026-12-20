@@ -106,6 +106,14 @@
     <string name="ipv4_only_off">IPv4 only: Off</string>
     <string name="playback_diagnostics_on">Playback diagnostics: On</string>
     <string name="playback_diagnostics_off">Playback diagnostics: Off</string>
+    <string name="exo_diag_surface_view_on">R Plain SurfaceView: On</string>
+    <string name="exo_diag_surface_view_off">R Plain SurfaceView: Off</string>
+    <string name="exo_diag_codec_format_on">O NuPlayer codec format: On</string>
+    <string name="exo_diag_codec_format_off">O NuPlayer codec format: Off</string>
+    <string name="exo_diag_codec_queue_on">A Sync codec queue: On</string>
+    <string name="exo_diag_codec_queue_off">A Sync codec queue: Off</string>
+    <string name="exo_diag_frame_release_on">T Native frame release: On</string>
+    <string name="exo_diag_frame_release_off">T Native frame release: Off</string>
     <string name="update_check_on">Auto-check: On</string>
     <string name="update_check_off">Auto-check: Off</string>
     <string name="installed_version">Installed version: %1$s · Version Code: %2$d</string>

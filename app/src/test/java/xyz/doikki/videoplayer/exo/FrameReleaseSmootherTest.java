@@ -58,4 +58,15 @@ public class FrameReleaseSmootherTest {
         assertFalse(smoother.shouldDrop(3_000_000, false));
         assertFalse(smoother.shouldDrop(3_000_000, true));
     }
+
+    @Test public void passthroughKeepsExoReleaseTimesAndNeverDrops() {
+        FrameReleaseSmoother smoother = new FrameReleaseSmoother(true);
+        for (long frame = 0; frame < 20; frame++) {
+            assertEquals(release(frame), smoother.adjust(frame * FRAME_US, release(frame), 0, true));
+        }
+        assertEquals(release(20), smoother.adjust(21 * FRAME_US, release(20), 0, true));
+        assertFalse(smoother.shouldDrop(120_000, true));
+        assertFalse(smoother.shouldDrop(120_000, true));
+        assertFalse(smoother.shouldDrop(80_000, true));
+    }
 }

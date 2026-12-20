@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
+import xyz.doikki.videoplayer.exo.ExoExperiment;
 import xyz.doikki.videoplayer.exo.SmoothVideoRenderer;
 
 public class HawkUtils {
@@ -130,9 +131,16 @@ public class HawkUtils {
      * 创建exo渲染器
      *
      * @param context 上下文
+     * @param experiment Exo 抖动诊断开关
      * @return {@link DefaultRenderersFactory }
      */
-    public static DefaultRenderersFactory createExoRendererActualValue(Context context) {
+    public static DefaultRenderersFactory createExoRendererActualValue(Context context, ExoExperiment experiment) {
+        DefaultRenderersFactory factory = createExoRenderersFactory(context, experiment);
+        if (experiment.syncCodecQueue) factory.forceDisableMediaCodecAsynchronousQueueing();
+        return factory;
+    }
+
+    private static DefaultRenderersFactory createExoRenderersFactory(Context context, ExoExperiment experiment) {
         int renderer = getExoRenderer();
         switch (renderer) {
             case 1:
@@ -145,7 +153,7 @@ public class HawkUtils {
                         super.buildVideoRenderers(context, extensionRendererMode, selector, enableDecoderFallback,
                                 handler, listener, allowedJoiningTimeMs, out);
                         SmoothVideoRenderer.replaceDefault(out, context, getCodecAdapterFactory(), selector,
-                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener);
+                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener, experiment);
                     }
                 };
             case 0:
@@ -159,7 +167,7 @@ public class HawkUtils {
                         super.buildVideoRenderers(context, extensionRendererMode, selector, enableDecoderFallback,
                                 handler, listener, allowedJoiningTimeMs, out);
                         SmoothVideoRenderer.replaceDefault(out, context, getCodecAdapterFactory(), selector,
-                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener);
+                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener, experiment);
                     }
                 };
         }

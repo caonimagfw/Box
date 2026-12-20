@@ -1425,6 +1425,8 @@
                     android:textColor="@android:color/white"
                     android:textSize="@dimen/ts_24" />
 
+                <include layout="@layout/setting_exo_diagnostics" />
+
                 <include layout="@layout/setting_github_proxy" />
 
                 <LinearLayout
