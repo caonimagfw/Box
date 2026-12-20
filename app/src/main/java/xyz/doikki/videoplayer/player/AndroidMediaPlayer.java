@@ -11,10 +11,9 @@ import android.os.SystemClock;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.player.TrackInfo;
 import com.github.tvbox.osc.player.TrackInfoBean;
-import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.PlayerHelper;
 
 import java.util.Map;
@@ -195,7 +194,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
         if (mediaPlayer == null) return;
-        if (BuildConfig.DEBUG) {
+        if (PlaybackLog.isEnabled()) {
             logDebugMetricsSummary(mediaPlayer);
         }
         mediaPlayer.setOnErrorListener(null);
@@ -310,8 +309,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
                 || what == MediaPlayer.MEDIA_ERROR_MALFORMED || extra == MediaPlayer.MEDIA_ERROR_MALFORMED;
         transientReadError = what == MediaPlayer.MEDIA_ERROR_IO || extra == MediaPlayer.MEDIA_ERROR_IO
                 || what == MediaPlayer.MEDIA_ERROR_TIMED_OUT || extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT;
-        if (BuildConfig.DEBUG) {
-            LOG.i("SystemPlayerError player=" + System.identityHashCode(this) + " elapsedMs="
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("SystemPlayerError player=" + System.identityHashCode(this) + " elapsedMs="
                     + SystemClock.elapsedRealtime() + " what=" + what + " extra=" + extra);
         }
         mPlayerEventListener.onError(-1, "未知播放错误");
@@ -338,7 +337,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             renderedVideo = true;
             playbackSource.clearHlsRecoveryDeadline();
         }
-        if (BuildConfig.DEBUG) {
+        if (PlaybackLog.isEnabled()) {
             if (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START) {
                 mBufferingStartCount++;
                 mBufferingStartElapsedMs = SystemClock.elapsedRealtime();
@@ -394,7 +393,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             } catch (Throwable ignored) {
             }
         }
-        LOG.i("SystemPlayerMetrics player=" + System.identityHashCode(this)
+        PlaybackLog.info("SystemPlayerMetrics player=" + System.identityHashCode(this)
                 + " buf701=" + mBufferingStartCount
                 + " buf702=" + mBufferingEndCount
                 + " bufMs=" + mBufferingTotalMs

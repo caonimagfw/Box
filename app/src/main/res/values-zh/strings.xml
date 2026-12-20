@@ -104,6 +104,8 @@
     <string name="github_proxy_address">加速地址</string>
     <string name="ipv4_only_on">仅 IPv4：已开启</string>
     <string name="ipv4_only_off">仅 IPv4：已关闭</string>
+    <string name="playback_diagnostics_on">播放器诊断日志：已开启</string>
+    <string name="playback_diagnostics_off">播放器诊断日志：已关闭</string>
     <string name="update_check_on">自动检查更新：已开启</string>
     <string name="update_check_off">自动检查更新：已关闭</string>
     <string name="installed_version">当前安装版本：%1$s　版本码 (Version Code)：%2$d</string>

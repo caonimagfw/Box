@@ -10,6 +10,7 @@ import com.github.tvbox.osc.util.FileUtils;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.PlayerHelper;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.orhanobut.hawk.Hawk;
 
 import java.io.File;
@@ -175,8 +176,8 @@ public class IjkmPlayer extends IjkPlayer {
     }
 
     void traceFrames() {
-        if (!com.github.tvbox.osc.BuildConfig.DEBUG || mMediaPlayer == null) return;
-        android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (!PlaybackLog.isEnabled() || mMediaPlayer == null) return;
+        PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                 + " player=" + System.identityHashCode(this) + " decoder=" + mMediaPlayer.getVideoDecoder()
                 + " decodeFps=" + mMediaPlayer.getVideoDecodeFramesPerSecond()
                 + " outputFps=" + mMediaPlayer.getVideoOutputFramesPerSecond()

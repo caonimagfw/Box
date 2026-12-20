@@ -3,9 +3,8 @@ package com.github.tvbox.osc.player;
 import android.content.Context;
 import android.os.SystemClock;
 import android.util.AttributeSet;
-import android.util.Log;
 
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.player.controller.VodController;
 
 import androidx.annotation.NonNull;
@@ -123,9 +122,9 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
                     && (!(mVideoController instanceof VodController)
                     || !((VodController) mVideoController).isSeekingPosition());
             boolean valid = eligible && capturePosition(now);
-            if (BuildConfig.DEBUG && eligible && now - lastStats >= 1_000) {
+            if (PlaybackLog.isEnabled() && eligible && now - lastStats >= 1_000) {
                 lastStats = now;
-                Log.d("TVBoxPlayback", "tMs=" + now + " player=" + System.identityHashCode(mMediaPlayer)
+                PlaybackLog.info("tMs=" + now + " player=" + System.identityHashCode(mMediaPlayer)
                         + " confirmed=" + resumePoint.confirmed() + " target=" + resumePoint.target()
                         + " duration=" + getDuration() + " speed=" + getSpeed());
                 if (mMediaPlayer instanceof IjkmPlayer) ((IjkmPlayer) mMediaPlayer).traceFrames();
@@ -138,7 +137,7 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
                 mMediaPlayer.setStallRefresh(false);
             }
             if (trigger && refresh != null) {
-                if (BuildConfig.DEBUG) Log.d("TVBoxPlayback", "stall tMs=" + now + " position=" + resumePoint.confirmed());
+                if (PlaybackLog.isEnabled()) PlaybackLog.info("stall tMs=" + now + " position=" + resumePoint.confirmed());
                 if (StallGuard.AUTO_REFRESH_ENABLED) {
                     automatic = true;
                     postDelayed(timeout, 45_000);

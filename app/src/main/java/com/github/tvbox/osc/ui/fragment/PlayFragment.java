@@ -43,7 +43,7 @@ import androidx.media3.common.text.Cue;
 import androidx.recyclerview.widget.DiffUtil;
 
 import com.github.catvod.crawler.Spider;
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
@@ -825,8 +825,8 @@ public class PlayFragment extends BaseLazyFragment {
                         } else {
                             mVideoView.setUrl(url);
                         }
-                        if (BuildConfig.DEBUG) {
-                            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                        if (PlaybackLog.isEnabled()) {
+                            PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                                     + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
                                     + " attempt=" + playbackAttempt + " event=start_play");
                         }
@@ -1323,9 +1323,9 @@ public class PlayFragment extends BaseLazyFragment {
             int previousPlayerType = mVodPlayerCfg.getInt("pl");
             int playerType = previousPlayerType == 1 ? 2 : 1;
             mVodPlayerCfg.put("pl", playerType);
-            if (BuildConfig.DEBUG) {
+            if (PlaybackLog.isEnabled()) {
                 int playerId = mVideoView == null ? 0 : System.identityHashCode(mVideoView.getMediaPlayer());
-                android.util.Log.i("TVBox", "PlayerFallbackConfig player=" + playerId
+                PlaybackLog.info("PlayerFallbackConfig player=" + playerId
                         + " from=" + previousPlayerType + " to=" + playerType + " retryCount=" + autoRetryCount);
             }
             mController.setPlayerConfig(mVodPlayerCfg);
@@ -1365,8 +1365,8 @@ public class PlayFragment extends BaseLazyFragment {
 
     private void play(boolean reset, boolean automaticRecovery) {
         if (mVodInfo == null) return;
-        if (BuildConfig.DEBUG) {
-            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                     + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
                     + " attempt=" + playbackAttempt + " event=request_play reset=" + reset
                     + " systemRecovery=" + automaticRecovery);

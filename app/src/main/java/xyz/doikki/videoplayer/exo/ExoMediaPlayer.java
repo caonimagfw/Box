@@ -4,7 +4,6 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.net.TrafficStats;
-import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
@@ -26,7 +25,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.ui.PlayerView;
 
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HawkUtils;
@@ -87,7 +86,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();
         }
-        mTrackSelector.setParameters(mTrackSelector.getParameters().buildUpon().setPreferredTextLanguage(Locale.getDefault().getISO3Language()).setTunnelingEnabled(true));
+        boolean requestTunneling = true;
+        mTrackSelector.setParameters(mTrackSelector.getParameters().buildUpon()
+                .setPreferredTextLanguage(Locale.getDefault().getISO3Language())
+                .setTunnelingEnabled(requestTunneling));
         /*mMediaPlayer = new ExoPlayer.Builder(
                 mAppContext,
                 mRenderersFactory,
@@ -105,7 +107,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         mMediaPlayer.addListener(this);
-        if (BuildConfig.DEBUG) mMediaPlayer.addAnalyticsListener(new AnalyticsListener() {
+        if (PlaybackLog.isEnabled()) traceMetric("init tunnelingRequested=" + requestTunneling);
+        if (PlaybackLog.isEnabled()) mMediaPlayer.addAnalyticsListener(new AnalyticsListener() {
             @Override
             public void onRenderedFirstFrame(EventTime time, Object output, long renderTimeMs) {
                 traceMetric("first_frame renderMs=" + renderTimeMs);
@@ -142,8 +145,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     private void traceMetric(String event) {
-        if (!BuildConfig.DEBUG || mMediaPlayer == null) return;
-        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (!PlaybackLog.isEnabled() || mMediaPlayer == null) return;
+        PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                 + " player=" + System.identityHashCode(this) + " event=exo_" + event
                 + " positionMs=" + getCurrentPosition() + " loading=" + mMediaPlayer.isLoading()
                 + " bufferedMs=" + mMediaPlayer.getTotalBufferedDuration());
@@ -358,7 +361,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void onPlaybackStateChanged(int playbackState) {
         if (mPlayerEventListener == null || mMediaPlayer == null) return;
-        if (BuildConfig.DEBUG) traceMetric("state value=" + playbackState);
+        if (PlaybackLog.isEnabled()) traceMetric("state value=" + playbackState);
         if (mIsPreparing) {
             Long target = preparation.targetMs;
             if (target != null && (playbackState == Player.STATE_ENDED ||
@@ -394,8 +397,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     private void traceRetry() {
-        if (!BuildConfig.DEBUG) return;
-        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (!PlaybackLog.isEnabled()) return;
+        PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                 + " player=" + System.identityHashCode(this) + " event=exo_retry attempt=" + retriedTimes);
     }
 

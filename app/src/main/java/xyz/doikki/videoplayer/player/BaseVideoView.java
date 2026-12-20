@@ -15,7 +15,6 @@ import android.os.Parcelable;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.AttributeSet;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,7 +24,7 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.R;
 
 import java.io.IOException;
@@ -82,9 +81,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     private long lastPositionTraceMs;
 
     private void tracePlayback(String event, long value) {
-        if (!BuildConfig.DEBUG) return;
+        if (!PlaybackLog.isEnabled()) return;
         P player = mMediaPlayer;
-        Log.d("TVBoxPlayback", "tMs=" + SystemClock.elapsedRealtime()
+        PlaybackLog.info("tMs=" + SystemClock.elapsedRealtime()
                 + " view=" + System.identityHashCode(this) + " generation=" + prepareGeneration
                 + " player=" + System.identityHashCode(player)
                 + " engine=" + (player == null ? "none" : player.getClass().getSimpleName())
@@ -329,8 +328,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         }
         mRenderView = mRenderViewFactory.createRenderView(getContext());
         mRenderView.attachToPlayer(mMediaPlayer);
-        if (BuildConfig.DEBUG) {
-            Log.i("TVBox", "PlayerRender player=" + System.identityHashCode(mMediaPlayer)
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("PlayerRender player=" + System.identityHashCode(mMediaPlayer)
                     + " core=" + mMediaPlayer.getClass().getSimpleName()
                     + " render=" + mRenderView.getClass().getSimpleName());
         }
@@ -546,7 +545,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public long getCurrentPosition() {
         if (isInPlaybackState()) {
             mCurrentPosition = mMediaPlayer.getCurrentPosition();
-            if (BuildConfig.DEBUG) {
+            if (PlaybackLog.isEnabled()) {
                 long now = SystemClock.elapsedRealtime();
                 if (now - lastPositionTraceMs >= 500) {
                     lastPositionTraceMs = now;
@@ -631,10 +630,10 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onInfo(int what, int extra) {
-        if (BuildConfig.DEBUG && (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START
+        if (PlaybackLog.isEnabled() && (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START
                 || what == AbstractPlayer.MEDIA_INFO_BUFFERING_END
                 || what == AbstractPlayer.MEDIA_INFO_RENDERING_START)) {
-            Log.i("TVBox", "PlayerInfo player=" + System.identityHashCode(mMediaPlayer) + " what=" + what);
+            PlaybackLog.info("PlayerInfo player=" + System.identityHashCode(mMediaPlayer) + " what=" + what);
         }
         switch (what) {
             case AbstractPlayer.MEDIA_INFO_BUFFERING_START:

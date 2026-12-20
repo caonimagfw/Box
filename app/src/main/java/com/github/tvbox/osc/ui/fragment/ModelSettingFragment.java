@@ -36,6 +36,7 @@ import com.github.tvbox.osc.util.ConfigStore;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.GitHubProxy;
 import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
@@ -891,6 +892,14 @@ public class ModelSettingFragment extends BaseLazyFragment {
             if (Hawk.put(HawkConfig.UPDATE_CHECK_ENABLED, enabled)) {
                 updates.setText(enabled ? R.string.update_check_on : R.string.update_check_off);
             }
+        });
+
+        TextView diagnostics = findViewById(R.id.tvPlaybackDiagnostics);
+        diagnostics.setText(PlaybackLog.isEnabled() ? R.string.playback_diagnostics_on : R.string.playback_diagnostics_off);
+        diagnostics.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            PlaybackLog.setEnabled(!PlaybackLog.isEnabled());
+            diagnostics.setText(PlaybackLog.isEnabled() ? R.string.playback_diagnostics_on : R.string.playback_diagnostics_off);
         });
 
         TextView installedVersion = findViewById(R.id.tvInstalledVersion);
