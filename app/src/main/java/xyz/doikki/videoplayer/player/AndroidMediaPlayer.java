@@ -106,6 +106,11 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void start() {
+        if (!preparation.requestPlay(true)) return;
+        if (preparation.controlsStart() && !hasStartedPlayback()) {
+            startPrepared(mMediaPlayer);
+            return;
+        }
         try {
             mMediaPlayer.start();
         } catch (IllegalStateException e) {
@@ -115,6 +120,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void pause() {
+        if (!preparation.requestPlay(false)) return;
         try {
             mMediaPlayer.pause();
         } catch (IllegalStateException e) {
@@ -124,6 +130,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void stop() {
+        preparation.cancel();
         try {
             mMediaPlayer.stop();
         } catch (IllegalStateException e) {
@@ -134,6 +141,10 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     @Override
     public void prepareAsync() {
         try {
+            PlaybackPreparation attempt = preparation;
+            mMediaPlayer.setOnSeekCompleteListener(mp -> {
+                if (mp == mMediaPlayer) handleSeekComplete(attempt);
+            });
             mIsPreparing = true;
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
@@ -145,6 +156,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     public void reset() {
         playbackSource.close();
         stop();
+        resetPreparation();
         mMediaPlayer.reset();
         mMediaPlayer.setSurface(null);
         mMediaPlayer.setDisplay(null);
@@ -163,15 +175,22 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
                 //使用这个api seekTo定位更加准确 支持android 8.0以上的设备 https://developer.android.com/reference/android/media/MediaPlayer#SEEK_CLOSEST
                 mMediaPlayer.seekTo(time, MediaPlayer.SEEK_CLOSEST);
             } else {
+                if (time > Integer.MAX_VALUE) {
+                    preparation.cancel();
+                    mPlayerEventListener.onError(-1, "恢复位置超出播放范围");
+                    return;
+                }
                 mMediaPlayer.seekTo((int) time);
             }
         } catch (IllegalStateException e) {
+            preparation.cancel();
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void release() {
+        preparation.cancel();
         playbackSource.close();
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
@@ -183,6 +202,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         mediaPlayer.setOnCompletionListener(null);
         mediaPlayer.setOnInfoListener(null);
         mediaPlayer.setOnBufferingUpdateListener(null);
+        mediaPlayer.setOnSeekCompleteListener(null);
         mediaPlayer.setOnPreparedListener(null);
         mediaPlayer.setOnVideoSizeChangedListener(null);
         try {
@@ -285,6 +305,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     @Override
     public boolean onError(MediaPlayer mp, int what, int extra) {
         if (mp != mMediaPlayer) return true;
+        preparation.cancel();
         unsupportedMedia = what == MediaPlayer.MEDIA_ERROR_UNSUPPORTED || extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED
                 || what == MediaPlayer.MEDIA_ERROR_MALFORMED || extra == MediaPlayer.MEDIA_ERROR_MALFORMED;
         transientReadError = what == MediaPlayer.MEDIA_ERROR_IO || extra == MediaPlayer.MEDIA_ERROR_IO
@@ -310,6 +331,9 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     @Override
     public boolean onInfo(MediaPlayer mp, int what, int extra) {
         if (mp != mMediaPlayer) return true;
+        if (preparation.controlsStart() && !preparation.acceptPosition()
+                && (what == MEDIA_INFO_BUFFERING_START || what == MEDIA_INFO_BUFFERING_END
+                || what == MEDIA_INFO_RENDERING_START)) return true;
         if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
             renderedVideo = true;
             playbackSource.clearHlsRecoveryDeadline();
@@ -387,9 +411,17 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void onPrepared(MediaPlayer mp) {
-        if (mp != mMediaPlayer) return;
-        mPlayerEventListener.onPrepared();
-        if (mp != mMediaPlayer) return;
+        if (mp == mMediaPlayer) handlePrepared(preparation);
+    }
+
+    @Override
+    protected void onPlaybackReady() {
+        PlaybackPreparation attempt = preparation;
+        super.onPlaybackReady();
+        if (attempt == preparation && attempt.shouldStart()) startPrepared(mMediaPlayer);
+    }
+
+    private void startPrepared(MediaPlayer mp) {
         try {
             mp.start();
         } catch (IllegalStateException e) {

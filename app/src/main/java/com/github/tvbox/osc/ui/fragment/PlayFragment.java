@@ -264,6 +264,13 @@ public class PlayFragment extends BaseLazyFragment {
             }
         };
         mVideoView.setProgressManager(progressManager);
+        mVideoView.setRefreshActions(() -> play(false), () -> {
+            cancelRecoveryTasks();
+            stopParse();
+            mVideoView.release();
+            setTip("播放恢复失败，请手动刷新", false, true);
+            mController.showPlaybackRecoveryActions();
+        });
         mVideoView.addOnStateChangeListener(new xyz.doikki.videoplayer.player.BaseVideoView.SimpleOnStateChangeListener() {
             @Override
             public void onPlayStateChanged(int state) {
@@ -341,6 +348,7 @@ public class PlayFragment extends BaseLazyFragment {
 
             @Override
             public void replay(boolean replay) {
+                if (mVideoView == null || (!replay && !mVideoView.beginManualRefresh())) return;
                 autoRetryCount = 0;
                 play(replay);
             }
@@ -664,7 +672,8 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private void errorWithRetry(String err, boolean finish, boolean playbackError) {
-        AbstractPlayer activePlayer = mVideoView == null ? null : mVideoView.getMediaPlayer();
+        if (mVideoView == null || mVideoView.failRefresh()) return;
+        AbstractPlayer activePlayer = mVideoView.getMediaPlayer();
         boolean recoverInSystem = playbackError && activePlayer != null
                 ? activePlayer instanceof AndroidMediaPlayer : systemPlayback;
         if (recoverInSystem) {
@@ -815,6 +824,11 @@ public class PlayFragment extends BaseLazyFragment {
                             mVideoView.setUrl(url, headers);
                         } else {
                             mVideoView.setUrl(url);
+                        }
+                        if (BuildConfig.DEBUG) {
+                            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                                    + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                                    + " attempt=" + playbackAttempt + " event=start_play");
                         }
                         mVideoView.start();
                         mController.resetSpeed();
@@ -1130,6 +1144,7 @@ public class PlayFragment extends BaseLazyFragment {
         EventBus.getDefault().unregister(this);
         if (mVideoView != null) {
             mVideoView.release();
+            mVideoView.clearResumePoint();
             mVideoView = null;
         }
         stopLoadWebView(true);
@@ -1350,6 +1365,12 @@ public class PlayFragment extends BaseLazyFragment {
 
     private void play(boolean reset, boolean automaticRecovery) {
         if (mVodInfo == null) return;
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                    + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                    + " attempt=" + playbackAttempt + " event=request_play reset=" + reset
+                    + " systemRecovery=" + automaticRecovery);
+        }
         if (!automaticRecovery) {
             cancelRecoveryTasks();
             playbackSession++;
@@ -1362,7 +1383,8 @@ public class PlayFragment extends BaseLazyFragment {
         }
         List<String> episode = Arrays.asList(mVodInfo.sourceKey, mVodInfo.id, mVodInfo.playFlag,
                 String.valueOf(mVodInfo.getplayIndex()));
-        if (!episode.equals(retryEpisode)) {
+        boolean episodeChanged = !episode.equals(retryEpisode);
+        if (episodeChanged) {
             retryEpisode = episode;
             autoRetryCount = 0;
         }
@@ -1378,11 +1400,15 @@ public class PlayFragment extends BaseLazyFragment {
 
         stopParse();
         initParseLoadFound();
-        if (mVideoView != null) mVideoView.release();
+        if (mVideoView != null) {
+            mVideoView.release();
+            if (episodeChanged) mVideoView.clearResumePoint();
+        }
         subtitleCacheKey = mVodInfo.sourceKey + "-" + mVodInfo.id + "-" + mVodInfo.playFlag + "-" + mVodInfo.getplayIndex() + "-" + vs.name + "-subt";
         progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
         //重新播放清除现有进度
         if (reset) {
+            if (mVideoView != null) mVideoView.clearResumePoint();
             CacheManager.delete(MD5.string2MD5(progressKey), 0);
             CacheManager.delete(MD5.string2MD5(subtitleCacheKey), "");
         }

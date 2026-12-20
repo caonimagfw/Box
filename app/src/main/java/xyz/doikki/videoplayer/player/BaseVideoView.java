@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Message;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
@@ -78,6 +79,18 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     protected AssetFileDescriptor mAssetFileDescriptor;//assets文件
 
     protected long mCurrentPosition;//当前正在播放视频的位置
+    private long lastPositionTraceMs;
+
+    private void tracePlayback(String event, long value) {
+        if (!BuildConfig.DEBUG) return;
+        P player = mMediaPlayer;
+        Log.d("TVBoxPlayback", "tMs=" + SystemClock.elapsedRealtime()
+                + " view=" + System.identityHashCode(this) + " generation=" + prepareGeneration
+                + " player=" + System.identityHashCode(player)
+                + " engine=" + (player == null ? "none" : player.getClass().getSimpleName())
+                + " state=" + mCurrentPlayState + " positionMs=" + mCurrentPosition
+                + " event=" + event + " value=" + value);
+    }
 
     //播放器的各种状态
     public static final int STATE_ERROR = -1;
@@ -192,6 +205,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void start() {
+        tracePlayback("start_requested", 0);
         if (isInIdleState()
                 || isInStartAbortState()) {
             startPlay();
@@ -224,6 +238,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             mCurrentPosition = 0;
             mPlayFromZeroPosition = false;
         }
+        tracePlayback("read_progress", mCurrentPosition);
         initPlayer();
         P player = mMediaPlayer;
         long generation = prepareGeneration;
@@ -262,7 +277,28 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void initPlayer() {
         mMediaPlayer = mPlayerFactory.createPlayer(getContext());
-        mMediaPlayer.setPlayerEventListener(this);
+        P player = mMediaPlayer;
+        player.setPlayerEventListener(new AbstractPlayer.PlayerEventListener() {
+            @Override public void onError(int code, String message) {
+                if (player == mMediaPlayer) BaseVideoView.this.onError(code, message);
+            }
+
+            @Override public void onCompletion() {
+                if (player == mMediaPlayer) BaseVideoView.this.onCompletion();
+            }
+
+            @Override public void onInfo(int what, int extra) {
+                if (player == mMediaPlayer) BaseVideoView.this.onInfo(what, extra);
+            }
+
+            @Override public void onPrepared() {
+                if (player == mMediaPlayer) BaseVideoView.this.onPrepared();
+            }
+
+            @Override public void onVideoSizeChanged(int width, int height) {
+                if (player == mMediaPlayer) BaseVideoView.this.onVideoSizeChanged(width, height);
+            }
+        });
         setInitOptions();
         mMediaPlayer.initPlayer();
         setOptions();
@@ -367,6 +403,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void pause() {
+        tracePlayback("pause_requested", 0);
         if (isInPlaybackState()
                 && mMediaPlayer.isPlaying()) {
             mMediaPlayer.pause();
@@ -399,10 +436,12 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public void release() {
         prepareGeneration++;
         if (!isInIdleState() || mMediaPlayer != null) {
+            tracePlayback("release", mCurrentPosition);
             //释放播放器
             if (mMediaPlayer != null) {
-                mMediaPlayer.release();
+                P releasing = mMediaPlayer;
                 mMediaPlayer = null;
+                releasing.release();
             }
             //释放renderView
             if (mRenderView != null) {
@@ -439,6 +478,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void saveProgress() {
         if (mProgressManager != null && mCurrentPosition > 0) {
+            tracePlayback("save_progress", mCurrentPosition);
             L.d("saveProgress: " + mCurrentPosition);
             mProgressManager.saveProgress(mProgressKey == null ? mUrl : mProgressKey, mCurrentPosition);
         }
@@ -506,6 +546,13 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public long getCurrentPosition() {
         if (isInPlaybackState()) {
             mCurrentPosition = mMediaPlayer.getCurrentPosition();
+            if (BuildConfig.DEBUG) {
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastPositionTraceMs >= 500) {
+                    lastPositionTraceMs = now;
+                    tracePlayback("sample", mCurrentPosition);
+                }
+            }
             return mCurrentPosition;
         }
         return 0;
@@ -517,6 +564,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     @Override
     public void seekTo(long pos) {
         if (isInPlaybackState()) {
+            tracePlayback("seek_requested", pos);
             mMediaPlayer.seekTo(pos);
         }
     }
@@ -610,6 +658,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onError(int code, String msg) {
+        tracePlayback("error", code);
         long generation = ++prepareGeneration;
         mPlayerContainer.setKeepScreenOn(false);
         setPlayState(STATE_ERROR);
@@ -1036,6 +1085,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void setPlayState(int playState) {
         mCurrentPlayState = playState;
+        tracePlayback("state", playState);
         if (mVideoController != null) {
             mVideoController.setPlayState(playState);
         }

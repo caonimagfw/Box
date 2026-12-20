@@ -21,6 +21,7 @@ import com.aliyun.player.nativeclass.MediaInfo;
 import com.aliyun.player.nativeclass.PlayerConfig;
 import com.aliyun.player.nativeclass.TrackInfo;
 import com.aliyun.player.source.UrlSource;
+import com.github.tvbox.osc.BuildConfig;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.player.PlaybackPreparation;
 
 /**
  * <pre>
@@ -59,12 +61,17 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
             //Log.e(TAG, "onVideoSizeChangedListener " + width + " " + height);
         }
     };
-    private final IPlayer.OnSeekCompleteListener onSeekCompleteListener = new IPlayer.OnSeekCompleteListener() {
-        @Override
-        public void onSeekComplete() {
-            //Log.e(TAG, "onSeekCompleteListener onSeekComplete ");
-        }
-    };
+    private void traceCallback(String event) {
+        if (!BuildConfig.DEBUG) return;
+        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                + " player=" + System.identityHashCode(this) + " event=" + event);
+    }
+
+    private void loadingChanged(boolean loading) {
+        traceCallback(loading ? "ali_loading_begin" : "ali_loading_end");
+        if (!preparation.loadingChanged(loading, isAliPlayerStart)) return;
+        mPlayerEventListener.onInfo(loading ? MEDIA_INFO_BUFFERING_START : MEDIA_INFO_BUFFERING_END, bufferPercent);
+    }
     private final IPlayer.OnSubtitleDisplayListener onSubtitleDisplayListener = new IPlayer.OnSubtitleDisplayListener() {
         @Override
         public void onSubtitleExtAdded(int i, String s) {
@@ -93,7 +100,7 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
 //            ErrorCode errorCode = errorInfo.getCode(); //错误码。
 //            String errorMsg = errorInfo.getMsg(); //错误描述。
             //出错后需要停止掉播放器。
-            aliPlayer.stop();
+            stop();
             mPlayerEventListener.onError(errorInfo.getCode().getValue(), errorInfo.getMsg());
         }
     };
@@ -103,8 +110,7 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
     private final IPlayer.OnLoadingStatusListener onLoadingStatusListener = new IPlayer.OnLoadingStatusListener() {
         @Override
         public void onLoadingBegin() {
-            //Log.e(TAG, "onLoadingStatusListener onLoadingBegin ");
-//            notifyOnInfo(IMediaPlayer.MEDIA_INFO_BUFFERING_START, 0);
+            loadingChanged(true);
         }
 
         @Override
@@ -115,8 +121,7 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
 
         @Override
         public void onLoadingEnd() {
-            //Log.e(TAG, "onLoadingStatusListener onLoadingEnd ");
-//            notifyOnInfo(IMediaPlayer.MEDIA_INFO_BUFFERING_END, 0);
+            loadingChanged(false);
         }
     };
     private long netSpeedLong;
@@ -124,50 +129,26 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
         @Override
         public void onInfo(InfoBean infoBean) {
             InfoCode code = infoBean.getCode(); //信息码。
-            String msg = infoBean.getExtraMsg();//信息内容。
-            long value = infoBean.getExtraValue(); //信息值。
-            Log.d("derek110", "onInfo: " + code + " msg " + msg + "value " + value);
-            if (infoBean.getCode() == InfoCode.CurrentDownloadSpeed) {
-                //当前下载速度
-                netSpeedLong = infoBean.getExtraValue();
-                //Log.e(TAG, "sourceVideoPlayerInfo CurrentDownloadSpeed = " + netSpeedLong);
-            } else if (infoBean.getCode() == InfoCode.BufferedPosition) {
-//                //更新bufferedPosition
-//                mVideoBufferedPosition = infoBean.getExtraValue();
-            } else if (infoBean.getCode() == InfoCode.CurrentPosition) {
-                //更新currentPosition
-                currentPos = infoBean.getExtraValue();
+            long value = infoBean.getExtraValue();
+            if (code == InfoCode.CurrentDownloadSpeed) {
+                netSpeedLong = value;
+            } else if (code == InfoCode.CurrentPosition && value >= 0 && preparation.acceptPosition()) {
+                currentPos = value;
             }
-
-            //当前进度：InfoCode.CurrentPosition
-            //当前缓存位置：InfoCode.BufferedPosition
         }
     };
     private MediaInfo mAliyunMediaInfo;
     private List<TrackInfo> mAudioTrackInfoList;//音频
     private List<TrackInfo> mSubtitleTrackInfoList;//字幕
-    private final IPlayer.OnPreparedListener onPreparedListener = new IPlayer.OnPreparedListener() {
-
-        @Override
-        public void onPrepared() {
-            aliPlayer.start();
-            isAliPlayerStart = true;
-            mAliyunMediaInfo = aliPlayer.getMediaInfo();
-            mPlayerEventListener.onPrepared();
-
-            mAudioTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_AUDIO);
-//            mBitrateTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_VIDEO);
-//            mDefinitionTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_VOD);
-            mSubtitleTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_SUBTITLE);
-
-
-            for (int i = 0; i < mSubtitleTrackInfoList.size(); i++) {
-                Log.d("derek110", "mSubtitleTrackInfoList: " + mSubtitleTrackInfoList.get(i).getSubtitleLang());
-            }
-
-
-        }
-    };
+    @Override
+    protected void onPlaybackReady() {
+        PlaybackPreparation attempt = preparation;
+        mAliyunMediaInfo = aliPlayer.getMediaInfo();
+        mAudioTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_AUDIO);
+        mSubtitleTrackInfoList = getTrackInfoListWithTrackInfoType(TrackInfo.Type.TYPE_SUBTITLE);
+        super.onPlaybackReady();
+        if (attempt == preparation && attempt.shouldStart()) start();
+    }
     //视频播放状态
     private int mPlayState = IPlayer.unknow;
     private final IPlayer.OnStateChangedListener onStateChangedListener = new IPlayer.OnStateChangedListener() {
@@ -188,10 +169,10 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
                 case 1:
                     break;
                 case 2:
-                    mPlayerEventListener.onPrepared();
+                    handlePrepared(preparation);
                     break;
                 case 3:
-                    mPlayerEventListener.onInfo(AbstractPlayer.MEDIA_INFO_RENDERING_START, 0);
+                    if (preparation.shouldStart()) mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
                     break;
                 case 4:
                     break;
@@ -217,11 +198,8 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
         aliPlayer.setOnErrorListener(onErrorListener);
         aliPlayer.setOnVideoSizeChangedListener(onVideoSizeChangedListener);
         aliPlayer.setOnCompletionListener(onCompletionListener);
-        aliPlayer.setOnPreparedListener(onPreparedListener);
         aliPlayer.setOnInfoListener(onInfoListener);
-        aliPlayer.setOnStateChangedListener(onStateChangedListener);
         aliPlayer.setOnLoadingStatusListener(onLoadingStatusListener);
-        aliPlayer.setOnSeekCompleteListener(onSeekCompleteListener);
         aliPlayer.setOnSubtitleDisplayListener(onSubtitleDisplayListener);
     }
 
@@ -252,34 +230,47 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void start() {
+        if (!preparation.requestPlay(true)) return;
         aliPlayer.start();
         isAliPlayerStart = true;
     }
 
     @Override
     public void pause() {
+        if (!preparation.requestPlay(false)) return;
         aliPlayer.pause();
         isAliPlayerStart = false;
-
     }
 
     @Override
     public void stop() {
+        preparation.cancel();
         aliPlayer.stop();
         isAliPlayerStart = false;
-
     }
 
     @Override
     public void prepareAsync() {
+        PlaybackPreparation attempt = preparation;
+        aliPlayer.setOnPreparedListener(() -> handlePrepared(attempt));
+        aliPlayer.setOnStateChangedListener(state -> {
+            if (attempt == preparation) onStateChangedListener.onStateChanged(state);
+        });
+        aliPlayer.setOnSeekCompleteListener(() -> {
+            if (attempt != preparation) return;
+            traceCallback("ali_seek_complete");
+            handleSeekComplete(attempt);
+        });
         aliPlayer.prepare();
-
     }
 
     @Override
     public void reset() {
+        resetPreparation();
+        isAliPlayerStart = false;
+        currentPos = 0;
+        bufferPercent = 0;
         aliPlayer.reset();
-
     }
 
     @Override
@@ -289,13 +280,23 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void seekTo(long time) {
+        preparation.seeking();
         aliPlayer.seekTo(time);
-        currentPos = time;
-
     }
 
     @Override
     public void release() {
+        preparation.cancel();
+        isAliPlayerStart = false;
+        aliPlayer.setOnPreparedListener(null);
+        aliPlayer.setOnStateChangedListener(null);
+        aliPlayer.setOnSeekCompleteListener(null);
+        aliPlayer.setOnLoadingStatusListener(null);
+        aliPlayer.setOnInfoListener(null);
+        aliPlayer.setOnErrorListener(null);
+        aliPlayer.setOnVideoSizeChangedListener(null);
+        aliPlayer.setOnCompletionListener(null);
+        aliPlayer.setOnSubtitleDisplayListener(null);
         aliPlayer.release();
     }
 

@@ -9,7 +9,10 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 
 import androidx.annotation.NonNull;
+import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
@@ -23,6 +26,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.ui.PlayerView;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HawkUtils;
@@ -33,6 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.player.PlaybackPreparation;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 
 public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
@@ -100,7 +105,53 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         mMediaPlayer.addListener(this);
+        if (BuildConfig.DEBUG) mMediaPlayer.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onRenderedFirstFrame(EventTime time, Object output, long renderTimeMs) {
+                traceMetric("first_frame renderMs=" + renderTimeMs);
+            }
+
+            @Override
+            public void onDroppedVideoFrames(EventTime time, int count, long elapsedMs) {
+                traceMetric("dropped count=" + count + " intervalMs=" + elapsedMs);
+            }
+
+            @Override
+            public void onAudioUnderrun(EventTime time, int size, long bufferMs, long elapsedMs) {
+                traceMetric("underrun bufferMs=" + bufferMs + " sinceFeedMs=" + elapsedMs);
+            }
+
+            @Override
+            public void onVideoDecoderInitialized(EventTime time, String name, long timestampMs, long durationMs) {
+                traceMetric("decoder name=" + name + " initMs=" + durationMs);
+            }
+
+            @Override
+            public void onVideoInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
+                traceMetric("video mime=" + format.sampleMimeType + " size=" + format.width + "x"
+                        + format.height + " fps=" + format.frameRate);
+            }
+
+            @Override
+            public void onAudioInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
+                traceMetric("audio mime=" + format.sampleMimeType + " rate=" + format.sampleRate
+                        + " channels=" + format.channelCount);
+            }
+        });
         mMediaSourceHelper.clearSocksProxy();
+    }
+
+    private void traceMetric(String event) {
+        if (!BuildConfig.DEBUG || mMediaPlayer == null) return;
+        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                + " player=" + System.identityHashCode(this) + " event=exo_" + event
+                + " positionMs=" + getCurrentPosition() + " loading=" + mMediaPlayer.isLoading()
+                + " bufferedMs=" + mMediaPlayer.getTotalBufferedDuration());
+    }
+
+    @Override
+    public void onIsLoadingChanged(boolean isLoading) {
+        traceMetric("loading");
     }
 
     public DefaultTrackSelector getTrackSelector() {
@@ -151,12 +202,22 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mMediaPlayer.setPlaybackParameters(mSpeedPlaybackParameters);
         }
         mIsPreparing = true;
-        mMediaPlayer.setMediaSource(mMediaSource);
+        Long target = preparation.targetMs;
+        if (target == null) {
+            mMediaPlayer.setMediaSource(mMediaSource);
+        } else if (target < 0) {
+            mPlayerEventListener.onError(-1, "恢复位置超出播放范围");
+            return;
+        } else {
+            mMediaPlayer.setMediaSource(mMediaSource, target.longValue());
+        }
         mMediaPlayer.prepare();
     }
 
     @Override
     public void reset() {
+        resetPreparation();
+        retrying = false;
         if (mMediaPlayer != null) {
             mMediaPlayer.stop();
             mMediaPlayer.clearMediaItems();
@@ -296,12 +357,24 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void onPlaybackStateChanged(int playbackState) {
-        if (mPlayerEventListener == null) return;
+        if (mPlayerEventListener == null || mMediaPlayer == null) return;
+        if (BuildConfig.DEBUG) traceMetric("state value=" + playbackState);
         if (mIsPreparing) {
-            if (playbackState == Player.STATE_READY) {
-                mPlayerEventListener.onPrepared();
-                mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
+            Long target = preparation.targetMs;
+            if (target != null && (playbackState == Player.STATE_ENDED ||
+                    (playbackState == Player.STATE_READY && getDuration() > 0 && target >= getDuration()))) {
                 mIsPreparing = false;
+                mMediaPlayer.pause();
+                mPlayerEventListener.onError(-1, "恢复位置超出播放范围");
+                return;
+            }
+            if (playbackState == Player.STATE_READY) {
+                mIsPreparing = false;
+                if (!retrying) mPlayerEventListener.onPrepared();
+                retrying = false;
+                if (mMediaPlayer != null && mMediaPlayer.getPlayWhenReady()) {
+                    mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
+                }
             }
             return;
         }
@@ -320,49 +393,55 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
     }
 
+    private void traceRetry() {
+        if (!BuildConfig.DEBUG) return;
+        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                + " player=" + System.identityHashCode(this) + " event=exo_retry attempt=" + retriedTimes);
+    }
+
+    private boolean retrying;
+
+    private void retrySource() {
+        Long target = preparation.retryTarget(mIsPreparing,
+                mMediaPlayer.isCurrentMediaItemSeekable() && !mMediaPlayer.isCurrentMediaItemLive(),
+                getCurrentPosition());
+        retrying = retrying || !mIsPreparing;
+        setResumeTarget(target);
+        traceRetry();
+        setDataSource(path, headers);
+        prepareAsync();
+    }
+
     @Override
     public void onPlayerError(@NonNull PlaybackException error) {
+        if (mMediaPlayer == null) return;
         errorCode = error.errorCode;
-        Log.e("tag--", "" + error.errorCode);
         String proxyServer = Hawk.get(HawkConfig.PROXY_SERVER, "");
-        if ("".equals(proxyServer)) {
-            if (retriedTimes == 0) {
-                retriedTimes = 1;
-                setDataSource(path, headers);
-                prepareAsync();
-                start();
-            } else {
-                if (mPlayerEventListener != null) {
-                    mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-                }
-            }
-            return;
-        }
-        String[] proxyServers = proxyServer.split("\\s+|,|;|，");
-        if (retriedTimes > proxyServers.length - 1) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-            }
-            return;
-        }
-        String[] ps = proxyServers[retriedTimes].split(":");
-        if (ps.length != 2) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-            }
+        String[] proxyServers = proxyServer.isEmpty() ? null : proxyServer.split("\\s+|,|;|，");
+        int limit = proxyServers == null ? 1 : proxyServers.length;
+        if (!PlaybackPreparation.canRetry(stallRefresh, retriedTimes, limit)) {
+            reportError(error);
             return;
         }
         try {
-            mMediaSourceHelper.setSocksProxy(ps[0], Integer.parseInt(ps[1]));
-            retriedTimes++;
-            setDataSource(path, headers);
-            prepareAsync();
-            start();
-        } catch (Exception e) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
+            if (proxyServers != null) {
+                String[] ps = proxyServers[retriedTimes].split(":");
+                if (ps.length != 2) {
+                    reportError(error);
+                    return;
+                }
+                mMediaSourceHelper.setSocksProxy(ps[0], Integer.parseInt(ps[1]));
             }
-            return;
+            retriedTimes++;
+            retrySource();
+        } catch (Exception e) {
+            reportError(error);
+        }
+    }
+
+    private void reportError(PlaybackException error) {
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
         }
     }
 

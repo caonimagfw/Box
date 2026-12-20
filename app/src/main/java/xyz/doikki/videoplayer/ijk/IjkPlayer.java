@@ -18,6 +18,7 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
 import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.player.PlaybackPreparation;
 import xyz.doikki.videoplayer.player.VideoViewManager;
 
 public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorListener,
@@ -83,6 +84,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void pause() {
+        if (!preparation.requestPlay(false)) return;
         try {
             mMediaPlayer.pause();
         } catch (IllegalStateException e) {
@@ -92,15 +94,18 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void start() {
+        if (!preparation.requestPlay(true)) return;
         try {
             mMediaPlayer.start();
         } catch (IllegalStateException e) {
+            preparation.cancel();
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void stop() {
+        preparation.cancel();
         try {
             mMediaPlayer.stop();
         } catch (IllegalStateException e) {
@@ -111,6 +116,13 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     @Override
     public void prepareAsync() {
         try {
+            PlaybackPreparation attempt = preparation;
+            if (attempt.controlsStart()) {
+                mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0L);
+            }
+            mMediaPlayer.setOnSeekCompleteListener(mp -> {
+                if (mp == mMediaPlayer) handleSeekComplete(attempt);
+            });
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
@@ -119,6 +131,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void reset() {
+        resetPreparation();
         playbackSource.close();
         mMediaPlayer.reset();
         mMediaPlayer.setOnVideoSizeChangedListener(this);
@@ -133,15 +146,18 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     @Override
     public void seekTo(long time) {
         try {
-            mMediaPlayer.seekTo((int) time);
+            mMediaPlayer.seekTo(time);
         } catch (IllegalStateException e) {
+            preparation.cancel();
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void release() {
+        preparation.cancel();
         playbackSource.close();
+        mMediaPlayer.setOnSeekCompleteListener(null);
         mMediaPlayer.setOnErrorListener(null);
         mMediaPlayer.setOnCompletionListener(null);
         mMediaPlayer.setOnInfoListener(null);
@@ -212,6 +228,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public boolean onError(IMediaPlayer mp, int what, int extra) {
+        if (mp != mMediaPlayer) return true;
+        preparation.cancel();
         mPlayerEventListener.onError(-1, "未知播放错误");
         return true;
     }
@@ -223,6 +241,10 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public boolean onInfo(IMediaPlayer mp, int what, int extra) {
+        if (mp != mMediaPlayer) return true;
+        if (preparation.controlsStart() && (what == MEDIA_INFO_BUFFERING_START || what == MEDIA_INFO_BUFFERING_END)
+                && !preparation.loadingChanged(what == MEDIA_INFO_BUFFERING_START, preparation.shouldStart())) return true;
+        if (preparation.controlsStart() && what == MEDIA_INFO_RENDERING_START && !preparation.shouldStart()) return true;
         mPlayerEventListener.onInfo(what, extra);
         return true;
     }
@@ -234,7 +256,16 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void onPrepared(IMediaPlayer mp) {
-        mPlayerEventListener.onPrepared();
+        if (mp == mMediaPlayer) handlePrepared(preparation);
+    }
+
+    @Override
+    protected void onPlaybackReady() {
+        PlaybackPreparation attempt = preparation;
+        super.onPlaybackReady();
+        if (attempt != preparation || !attempt.shouldStart()) return;
+        if (attempt.controlsStart()) start();
+        if (attempt != preparation || !attempt.shouldStart()) return;
         // 修复播放纯音频时状态出错问题
         if (!isVideo()) {
             mPlayerEventListener.onInfo(AbstractPlayer.MEDIA_INFO_RENDERING_START, 0);
