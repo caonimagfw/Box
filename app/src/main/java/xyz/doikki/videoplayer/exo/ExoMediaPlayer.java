@@ -8,6 +8,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 
 import androidx.annotation.NonNull;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
@@ -107,7 +108,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         mMediaPlayer.addListener(this);
-        if (PlaybackLog.isEnabled()) traceMetric("init tunnelingRequested=" + requestTunneling);
+        // MTK TV video planes pace by the declared surface frame rate; streams stamped on a different grid
+        // (e.g. 23.976fps metadata with 25fps timestamps) then get re-timed once per second and judder.
+        mMediaPlayer.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
+        if (PlaybackLog.isEnabled()) traceMetric("init tunnelingRequested=" + requestTunneling + " surfaceFrameRate=off");
         if (PlaybackLog.isEnabled()) mMediaPlayer.addAnalyticsListener(new AnalyticsListener() {
             @Override
             public void onRenderedFirstFrame(EventTime time, Object output, long renderTimeMs) {
