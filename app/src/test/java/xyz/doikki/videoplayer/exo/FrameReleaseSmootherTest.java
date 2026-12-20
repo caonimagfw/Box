@@ -3,6 +3,8 @@ package xyz.doikki.videoplayer.exo;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class FrameReleaseSmootherTest {
     private static final long FRAME_US = 41_708;
@@ -21,7 +23,7 @@ public class FrameReleaseSmootherTest {
         // Frame 21 snapped onto frame 20's vsync: 41.7ms early.
         long glitch = smoother.adjust(21 * FRAME_US, release(20), 0, true);
         long spacingMs = (glitch - previous) / 1_000_000L;
-        assertEquals(true, spacingMs >= 38 && spacingMs <= 42);
+        assertTrue(spacingMs >= 38 && spacingMs <= 42);
     }
 
     @Test public void resetsOnLargeJumpAndPassesThroughWhenInactiveOrImmediate() {
@@ -39,26 +41,21 @@ public class FrameReleaseSmootherTest {
         assertEquals(release(3), smoother.adjust(3 * FRAME_US, release(3), 0, true));
     }
 
-    @Test public void duplicateTimestampIsShiftedIntoFollowingHole() {
+    @Test public void dropsRepeatedOrEarlierTimestampsOnly() {
         FrameReleaseSmoother smoother = new FrameReleaseSmoother();
-        long[] ptsMs = {0, 40, 80, 120, 120, 160, 240, 280};
-        long[] released = new long[ptsMs.length];
-        for (int i = 0; i < ptsMs.length; i++) {
-            long ptsUs = ptsMs[i] * 1000;
-            released[i] = smoother.adjust(ptsUs, BASE_NS + ptsUs * 1000, 0, true);
-        }
-        for (int i = 1; i < released.length; i++) {
-            assertEquals("frame " + i, 40, (released[i] - released[i - 1]) / 1_000_000L);
-        }
+        assertFalse(smoother.shouldDrop(80_000, true));
+        assertFalse(smoother.shouldDrop(120_000, true));
+        assertTrue(smoother.shouldDrop(120_000, true));
+        assertTrue(smoother.shouldDrop(80_000, true));
+        assertFalse(smoother.shouldDrop(160_000, true));
+        assertFalse(smoother.shouldDrop(240_000, true));
     }
 
-    @Test public void shiftNeverExceedsOneAndHalfFrames() {
+    @Test public void seekBackwardAndInactiveFramesAreNeverDropped() {
         FrameReleaseSmoother smoother = new FrameReleaseSmoother();
-        long first = 0;
-        for (long ms = 0; ms <= 400; ms += 40) first = smoother.adjust(ms * 1000, BASE_NS + ms * 1_000_000L, 0, true);
-        long second = smoother.adjust(400_000, BASE_NS + 400_000_000L, 0, true);
-        long third = smoother.adjust(400_000, BASE_NS + 400_000_000L, 0, true);
-        assertEquals(40, (second - first) / 1_000_000L);
-        assertEquals(true, third - (BASE_NS + 400_000_000L) <= 60_000_000L);
+        assertFalse(smoother.shouldDrop(5_000_000, true));
+        assertFalse(smoother.shouldDrop(3_000_000, true));
+        assertFalse(smoother.shouldDrop(3_000_000, false));
+        assertFalse(smoother.shouldDrop(3_000_000, true));
     }
 }

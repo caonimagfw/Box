@@ -2,24 +2,41 @@ package xyz.doikki.videoplayer.exo;
 
 /**
  * Smooths the presentation-time to release-time offset so SurfaceFlinger, not Choreographer, picks the vsync,
- * and spaces out frames whose timestamps collide with the previous frame.
+ * and rejects frames whose timestamp does not advance past the last rendered frame.
  */
 final class FrameReleaseSmoother {
     private static final long RESET_THRESHOLD_NS = 50_000_000L;
     private static final long IMMEDIATE_RELEASE_NS = 1_000_000L;
-    private static final long MIN_INTERVAL_NS = 10_000_000L;
-    private static final long MAX_INTERVAL_NS = 100_000_000L;
+    private static final long SEEK_BACKWARD_US = 1_000_000L;
     private static final int SMOOTHING_FACTOR = 16;
 
     private boolean hasOffset;
     private long offsetNs;
-    private long lastReleaseNs;
-    private long lastPresentationNs;
-    private long intervalNs;
+    private boolean hasRendered;
+    private long lastRenderedUs;
 
     void reset() {
         hasOffset = false;
-        intervalNs = 0;
+        hasRendered = false;
+    }
+
+    /**
+     * Returns whether a frame must be dropped because its timestamp is not after the last rendered frame.
+     * SurfaceFlinger clamps such a buffer to the previous desired time and flashes it for one vsync.
+     */
+    boolean shouldDrop(long presentationTimeUs, boolean active) {
+        if (!active) {
+            reset();
+            return false;
+        }
+        // A large backward jump is a seek or loop, not a stray frame.
+        if (hasRendered && presentationTimeUs <= lastRenderedUs
+                && lastRenderedUs - presentationTimeUs < SEEK_BACKWARD_US) {
+            return true;
+        }
+        hasRendered = true;
+        lastRenderedUs = presentationTimeUs;
+        return false;
     }
 
     /**
@@ -42,27 +59,9 @@ final class FrameReleaseSmoother {
         if (!hasOffset || Math.abs(sampleNs - offsetNs) > RESET_THRESHOLD_NS) {
             hasOffset = true;
             offsetNs = sampleNs;
-            intervalNs = 0;
-            return remember(presentationNs, releaseTimeNs);
+            return releaseTimeNs;
         }
         offsetNs += (sampleNs - offsetNs) / SMOOTHING_FACTOR;
-        long smoothedNs = presentationNs + offsetNs;
-        long spacingNs = presentationNs - lastPresentationNs;
-        if (spacingNs >= MIN_INTERVAL_NS && spacingNs <= MAX_INTERVAL_NS) {
-            intervalNs = intervalNs == 0 ? spacingNs : intervalNs + (spacingNs - intervalNs) / SMOOTHING_FACTOR;
-        }
-        // Some streams stamp a frame with the previous frame's time and leave a hole after it; showing both
-        // in one vsync flashes a 1-vsync frame, so shift it into the hole, bounded to one frame of A/V delay.
-        if (intervalNs > 0 && smoothedNs - lastReleaseNs < intervalNs / 2) {
-            long shiftedNs = lastReleaseNs + intervalNs;
-            if (shiftedNs - smoothedNs <= intervalNs * 3 / 2) smoothedNs = shiftedNs;
-        }
-        return remember(presentationNs, smoothedNs);
-    }
-
-    private long remember(long presentationNs, long releaseNs) {
-        lastPresentationNs = presentationNs;
-        lastReleaseNs = releaseNs;
-        return releaseNs;
+        return presentationNs + offsetNs;
     }
 }
