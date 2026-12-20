@@ -12,12 +12,14 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 
+import com.github.tvbox.osc.util.PlaybackLog;
+
 import java.util.ArrayList;
 
 /**
- * MediaCodec video renderer that keeps an even release cadence when stream timestamps repeat a frame time
- * (seen on 25fps-stamped 24p sources) or Choreographer vsync timestamps are unreliable (MTK TV panels);
- * otherwise two frames target one vsync and the second flashes for a single vsync.
+ * MediaCodec video renderer that keeps an even release cadence on MTK TV panels with unreliable
+ * Choreographer vsync timestamps, and drops frames whose timestamp does not advance (seen on 25fps-stamped
+ * 24p sources); otherwise such a frame flashes for a single vsync.
  */
 public final class SmoothVideoRenderer extends MediaCodecVideoRenderer {
     private static final int MAX_DROPPED_FRAMES_TO_NOTIFY = 50;
@@ -57,7 +59,16 @@ public final class SmoothVideoRenderer extends MediaCodecVideoRenderer {
     @Override
     protected void renderOutputBufferV21(MediaCodecAdapter codec, int index, long presentationTimeUs, long releaseTimeNs) {
         boolean active = getState() == STATE_STARTED && playbackSpeed == 1f;
-        long adjusted = smoother.adjust(presentationTimeUs, releaseTimeNs, System.nanoTime(), active);
+        if (smoother.shouldDrop(presentationTimeUs, active)) {
+            PlaybackLog.info("exo_stale_frame_dropped ptsUs=" + presentationTimeUs);
+            dropOutputBuffer(codec, index, presentationTimeUs);
+            return;
+        }
+        long nowNs = System.nanoTime();
+        if (active && PlaybackLog.isEnabled() && releaseTimeNs - nowNs < 1_000_000L) {
+            PlaybackLog.info("exo_immediate_release ptsUs=" + presentationTimeUs);
+        }
+        long adjusted = smoother.adjust(presentationTimeUs, releaseTimeNs, nowNs, active);
         super.renderOutputBufferV21(codec, index, presentationTimeUs, adjusted);
     }
 }
