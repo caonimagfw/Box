@@ -106,6 +106,14 @@
     <string name="ipv4_only_off">仅 IPv4：已关闭</string>
     <string name="playback_diagnostics_on">播放器诊断日志：已开启</string>
     <string name="playback_diagnostics_off">播放器诊断日志：已关闭</string>
+    <string name="exo_diag_surface_view_on">R 普通SurfaceView：开</string>
+    <string name="exo_diag_surface_view_off">R 普通SurfaceView：关</string>
+    <string name="exo_diag_codec_format_on">O 解码参数同系统播放器：开</string>
+    <string name="exo_diag_codec_format_off">O 解码参数同系统播放器：关</string>
+    <string name="exo_diag_codec_queue_on">A 同步解码队列：开</string>
+    <string name="exo_diag_codec_queue_off">A 同步解码队列：关</string>
+    <string name="exo_diag_frame_release_on">T 原生送帧：开</string>
+    <string name="exo_diag_frame_release_off">T 原生送帧：关</string>
     <string name="update_check_on">自动检查更新：已开启</string>
     <string name="update_check_off">自动检查更新：已关闭</string>
     <string name="installed_version">当前安装版本：%1$s　版本码 (Version Code)：%2$d</string>

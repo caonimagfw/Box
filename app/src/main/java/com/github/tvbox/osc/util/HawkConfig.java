@@ -56,6 +56,10 @@ public class HawkConfig {
     public static final String IPV4_ONLY = "ipv4_only";
     public static final String UPDATE_CHECK_ENABLED = "update_check_enabled";
     public static final String PLAYBACK_DIAGNOSTICS = "playback_diagnostics";
+    public static final String EXO_DIAG_PLAIN_SURFACE_VIEW = "exo_diag_plain_surface_view";
+    public static final String EXO_DIAG_NUPLAYER_CODEC_FORMAT = "exo_diag_nuplayer_codec_format";
+    public static final String EXO_DIAG_SYNC_CODEC_QUEUE = "exo_diag_sync_codec_queue";
+    public static final String EXO_DIAG_NATIVE_FRAME_RELEASE = "exo_diag_native_frame_release";
     public static final String GITHUB_PROXY_ENABLED = "github_proxy_enabled";
     public static final String GITHUB_PROXY_URL = "github_proxy_url";
     public static final String DEFAULT_PARSE = "parse_default";

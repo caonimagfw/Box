@@ -895,17 +895,40 @@ public class ModelSettingFragment extends BaseLazyFragment {
         });
 
         TextView diagnostics = findViewById(R.id.tvPlaybackDiagnostics);
+        View exoDiagnostics = findViewById(R.id.llExoDiagnostics);
         diagnostics.setText(PlaybackLog.isEnabled() ? R.string.playback_diagnostics_on : R.string.playback_diagnostics_off);
+        exoDiagnostics.setVisibility(PlaybackLog.isEnabled() ? View.VISIBLE : View.GONE);
         diagnostics.setOnClickListener(view -> {
             FastClickCheckUtil.check(view);
             PlaybackLog.setEnabled(!PlaybackLog.isEnabled());
             diagnostics.setText(PlaybackLog.isEnabled() ? R.string.playback_diagnostics_on : R.string.playback_diagnostics_off);
+            exoDiagnostics.setVisibility(PlaybackLog.isEnabled() ? View.VISIBLE : View.GONE);
         });
+        bindExoDiagSwitch(R.id.tvExoDiagSurfaceView, HawkConfig.EXO_DIAG_PLAIN_SURFACE_VIEW,
+                R.string.exo_diag_surface_view_on, R.string.exo_diag_surface_view_off);
+        bindExoDiagSwitch(R.id.tvExoDiagCodecFormat, HawkConfig.EXO_DIAG_NUPLAYER_CODEC_FORMAT,
+                R.string.exo_diag_codec_format_on, R.string.exo_diag_codec_format_off);
+        bindExoDiagSwitch(R.id.tvExoDiagCodecQueue, HawkConfig.EXO_DIAG_SYNC_CODEC_QUEUE,
+                R.string.exo_diag_codec_queue_on, R.string.exo_diag_codec_queue_off);
+        bindExoDiagSwitch(R.id.tvExoDiagFrameRelease, HawkConfig.EXO_DIAG_NATIVE_FRAME_RELEASE,
+                R.string.exo_diag_frame_release_on, R.string.exo_diag_frame_release_off);
 
         TextView installedVersion = findViewById(R.id.tvInstalledVersion);
         installedVersion.setText(getString(R.string.installed_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
         TextView version = findViewById(R.id.tvCurrentVersion);
         version.setText(getString(R.string.current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
+    }
+
+    private void bindExoDiagSwitch(int viewId, String key, int onText, int offText) {
+        TextView toggle = findViewById(viewId);
+        toggle.setText(Hawk.get(key, false) ? onText : offText);
+        toggle.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            boolean enabled = !Hawk.get(key, false);
+            if (Hawk.put(key, enabled)) {
+                toggle.setText(enabled ? onText : offText);
+            }
+        });
     }
 
     private void bindGitHubProxy() {
