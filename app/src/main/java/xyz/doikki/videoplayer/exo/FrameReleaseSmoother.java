@@ -10,20 +10,10 @@ final class FrameReleaseSmoother {
     private static final long SEEK_BACKWARD_US = 1_000_000L;
     private static final int SMOOTHING_FACTOR = 16;
 
-    private final boolean passthrough;
     private boolean hasOffset;
     private long offsetNs;
     private boolean hasRendered;
     private long lastRenderedUs;
-
-    FrameReleaseSmoother() {
-        this(false);
-    }
-
-    /** @param passthrough true to keep ExoPlayer's own vsync-snapped release times and never drop frames */
-    FrameReleaseSmoother(boolean passthrough) {
-        this.passthrough = passthrough;
-    }
 
     void reset() {
         hasOffset = false;
@@ -35,7 +25,6 @@ final class FrameReleaseSmoother {
      * SurfaceFlinger clamps such a buffer to the previous desired time and flashes it for one vsync.
      */
     boolean shouldDrop(long presentationTimeUs, boolean active) {
-        if (passthrough) return false;
         if (!active) {
             reset();
             return false;
@@ -58,7 +47,6 @@ final class FrameReleaseSmoother {
      * @return release time to pass to MediaCodec, in nanoseconds
      */
     long adjust(long presentationTimeUs, long releaseTimeNs, long nowNs, boolean active) {
-        if (passthrough) return releaseTimeNs;
         if (!active) {
             reset();
             return releaseTimeNs;

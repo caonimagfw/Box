@@ -15,7 +15,6 @@ import org.json.JSONObject;
 
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import xyz.doikki.videoplayer.aliplayer.AliyunMediaPlayerFactory;
-import xyz.doikki.videoplayer.exo.ExoExperiment;
 import xyz.doikki.videoplayer.player.AndroidMediaPlayerFactory;
 import xyz.doikki.videoplayer.player.PlayerFactory;
 import xyz.doikki.videoplayer.player.VideoView;
@@ -65,11 +64,9 @@ public class PlayerHelper {
             playerFactory = AndroidMediaPlayerFactory.create();
         }
         RenderViewFactory renderViewFactory = null;
-        if (playerType == 2 && ExoExperiment.current().plainSurfaceView) {
-            renderViewFactory = SurfaceRenderViewFactory.create();
-        } else if (playerType == 2) {
+        if (playerType==2){
             renderViewFactory = PlayerViewRenderViewFactory.create(renderType);
-        } else {
+        }else{
             switch (renderType) {
                 case 0:
                 default:
