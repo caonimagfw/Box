@@ -86,7 +86,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();
         }
-        boolean requestTunneling = true;
+        boolean requestTunneling = false;
         mTrackSelector.setParameters(mTrackSelector.getParameters().buildUpon()
                 .setPreferredTextLanguage(Locale.getDefault().getISO3Language())
                 .setTunnelingEnabled(requestTunneling));
