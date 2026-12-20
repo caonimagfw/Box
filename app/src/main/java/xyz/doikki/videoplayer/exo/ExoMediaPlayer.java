@@ -53,7 +53,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     private LoadControl mLoadControl;
     private DefaultRenderersFactory mRenderersFactory;
-    private ExoExperiment mExperiment;
     private DefaultTrackSelector mTrackSelector;
 
     private int errorCode = -100;
@@ -73,8 +72,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void initPlayer() {
         if (mRenderersFactory == null) {
-            mExperiment = ExoExperiment.current();
-            mRenderersFactory = HawkUtils.createExoRendererActualValue(mAppContext, mExperiment);
+            mRenderersFactory = HawkUtils.createExoRendererActualValue(mAppContext);
         }
         //https://github.com/androidx/media/blob/release/libraries/decoder_ffmpeg/README.md
         mRenderersFactory.setExtensionRendererMode(HawkUtils.getExoRendererModeActualValue());
@@ -113,8 +111,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         // MTK TV video planes pace by the declared surface frame rate; streams stamped on a different grid
         // (e.g. 23.976fps metadata with 25fps timestamps) then get re-timed once per second and judder.
         mMediaPlayer.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF);
-        if (PlaybackLog.isEnabled()) traceMetric("init tunnelingRequested=" + requestTunneling + " surfaceFrameRate=off "
-                + mExperiment.describe());
+        if (PlaybackLog.isEnabled()) traceMetric("init tunnelingRequested=" + requestTunneling + " surfaceFrameRate=off");
         if (PlaybackLog.isEnabled()) mMediaPlayer.addAnalyticsListener(new AnalyticsListener() {
             @Override
             public void onRenderedFirstFrame(EventTime time, Object output, long renderTimeMs) {
