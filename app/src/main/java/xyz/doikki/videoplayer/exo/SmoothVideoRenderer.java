@@ -64,7 +64,7 @@ public final class SmoothVideoRenderer extends MediaCodecVideoRenderer {
         MediaCodecAdapter.Configuration configuration =
                 super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate);
         // NuPlayer configures the decoder without these keys; MTK may pick a different video-plane mode from them.
-        if (nuPlayerCodecFormat && Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             configuration.mediaFormat.removeKey(MediaFormat.KEY_PRIORITY);
             configuration.mediaFormat.removeKey(MediaFormat.KEY_MAX_WIDTH);
             configuration.mediaFormat.removeKey(MediaFormat.KEY_MAX_HEIGHT);
