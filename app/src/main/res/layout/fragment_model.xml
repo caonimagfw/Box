@@ -1404,6 +1404,15 @@
 
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/tvInstalledVersion"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="@dimen/vs_10"
+                    android:paddingStart="@dimen/vs_20"
+                    android:textColor="@android:color/white"
+                    android:textSize="@dimen/ts_18" />
+
                 <include layout="@layout/setting_network_update" />
 
                 <include layout="@layout/setting_github_proxy" />

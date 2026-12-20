@@ -106,6 +106,7 @@
     <string name="ipv4_only_off">仅 IPv4：已关闭</string>
     <string name="update_check_on">自动检查更新：已开启</string>
     <string name="update_check_off">自动检查更新：已关闭</string>
+    <string name="installed_version">当前安装版本：%1$s　版本码 (Version Code)：%2$d</string>
     <string name="update_check_now">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
     <string name="update_latest">已是最新版本</string>

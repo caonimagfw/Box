@@ -106,6 +106,7 @@
     <string name="ipv4_only_off">IPv4 only: Off</string>
     <string name="update_check_on">Auto-check: On</string>
     <string name="update_check_off">Auto-check: Off</string>
+    <string name="installed_version">Installed version: %1$s · Version Code: %2$d</string>
     <string name="update_check_now">Check for updates</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_latest">Already up to date.</string>

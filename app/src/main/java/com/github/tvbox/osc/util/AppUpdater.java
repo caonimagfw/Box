@@ -36,8 +36,6 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import okhttp3.Call;
 import okhttp3.HttpUrl;
@@ -51,7 +49,6 @@ public final class AppUpdater {
     private static final long CHECK_TIMEOUT_MS = 5000;
     private static final HttpUrl RELEASES = HttpUrl.get("https://api.github.com/repos/caonimagfw/Box/releases");
     private static final String DOWNLOAD_PATH = "/caonimagfw/Box/releases/download/";
-    private static final Pattern VERSION_CODE = Pattern.compile("(?m)^- \\*\\*Version Code\\*\\*:\\s*`([0-9]+)`\\s*$");
     private static final int PAGE_SIZE = 30;
 
     private final Activity activity;
@@ -184,15 +181,8 @@ public final class AppUpdater {
 
     private static Release parseRelease(JSONObject release, String apkName, long minimumCode) throws Exception {
         if (release == null || release.optBoolean("draft") || release.optBoolean("prerelease")) return null;
-        Matcher matcher = VERSION_CODE.matcher(release.optString("body"));
-        if (!matcher.find()) return null;
-        long code;
-        try {
-            code = Long.parseLong(matcher.group(1));
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
-        if (code <= minimumCode) return null;
+        long code = ReleaseVersion.newerCode(release.optString("body"), minimumCode);
+        if (code < 0) return null;
         JSONArray assets = release.optJSONArray("assets");
         if (assets == null) return null;
         for (int i = 0; i < assets.length(); i++) {

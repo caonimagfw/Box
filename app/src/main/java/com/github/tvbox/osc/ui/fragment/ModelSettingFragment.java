@@ -12,6 +12,7 @@ import androidx.annotation.NonNull;
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.recyclerview.widget.DiffUtil;
 
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.BaseActivity;
@@ -892,14 +893,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         });
 
+        TextView installedVersion = findViewById(R.id.tvInstalledVersion);
+        installedVersion.setText(getString(R.string.installed_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
         TextView version = findViewById(R.id.tvCurrentVersion);
-        try {
-            android.content.pm.PackageInfo info = mContext.getPackageManager()
-                    .getPackageInfo(mContext.getPackageName(), 0);
-            version.setText(getString(R.string.current_version, info.versionName, info.versionCode));
-        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-            version.setVisibility(View.GONE);
-        }
+        version.setText(getString(R.string.current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
     }
 
     private void bindGitHubProxy() {
