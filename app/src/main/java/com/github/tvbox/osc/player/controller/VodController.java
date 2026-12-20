@@ -1256,6 +1256,10 @@ public class VodController extends BaseController {
         }
     }
 
+    public boolean isSeekingPosition() {
+        return mIsDragging || simSlideStart || hasPendingSeek();
+    }
+
     private boolean simSlideStart = false;
     private int simSeekPosition = 0;
     private long simSlideOffset = 0;

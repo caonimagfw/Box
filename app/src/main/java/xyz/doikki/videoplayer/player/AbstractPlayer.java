@@ -36,6 +36,50 @@ public abstract class AbstractPlayer {
      * 播放器事件回调
      */
     protected PlayerEventListener mPlayerEventListener;
+    protected PlaybackPreparation preparation = new PlaybackPreparation(null);
+    protected boolean stallRefresh;
+
+    /** 非空时由内核负责本次准备的初始定位，单位为毫秒。 */
+    public void setResumeTarget(Long targetMs) {
+        preparation.cancel();
+        preparation = new PlaybackPreparation(targetMs);
+    }
+
+    public void setStallRefresh(boolean active) {
+        stallRefresh = active;
+    }
+
+    protected final void resetPreparation() {
+        setResumeTarget(null);
+        stallRefresh = false;
+    }
+
+    protected final void handlePrepared(PlaybackPreparation attempt) {
+        if (attempt != preparation) return;
+        switch (attempt.prepared(attempt.controlsStart() ? getDuration() : 0)) {
+            case ERROR:
+                mPlayerEventListener.onError(-1, "恢复位置超出播放范围");
+                break;
+            case SEEK:
+                seekTo(attempt.targetMs);
+                break;
+            case READY:
+                onPlaybackReady();
+                break;
+            case IGNORE:
+                break;
+        }
+    }
+
+    protected final void handleSeekComplete(PlaybackPreparation attempt) {
+        if (attempt == preparation && attempt.seekComplete() == PlaybackPreparation.Action.READY) {
+            onPlaybackReady();
+        }
+    }
+
+    protected void onPlaybackReady() {
+        mPlayerEventListener.onPrepared();
+    }
 
     /**
      * 初始化播放器实例

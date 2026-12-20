@@ -174,6 +174,15 @@ public class IjkmPlayer extends IjkPlayer {
         return data;
     }
 
+    void traceFrames() {
+        if (!com.github.tvbox.osc.BuildConfig.DEBUG || mMediaPlayer == null) return;
+        android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                + " player=" + System.identityHashCode(this) + " decoder=" + mMediaPlayer.getVideoDecoder()
+                + " decodeFps=" + mMediaPlayer.getVideoDecodeFramesPerSecond()
+                + " outputFps=" + mMediaPlayer.getVideoOutputFramesPerSecond()
+                + " dropRate=" + mMediaPlayer.getDropFrameRate());
+    }
+
     public void setTrack(int trackIndex) {
         mMediaPlayer.selectTrack(trackIndex);
     }

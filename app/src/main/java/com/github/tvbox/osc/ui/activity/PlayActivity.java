@@ -278,6 +278,13 @@ public class PlayActivity extends BaseActivity {
             }
         };
         mVideoView.setProgressManager(progressManager);
+        mVideoView.setRefreshActions(() -> play(false), () -> {
+            cancelRecoveryTasks();
+            stopParse();
+            mVideoView.release();
+            setTip("播放恢复失败，请手动刷新", false, true);
+            mController.showPlaybackRecoveryActions();
+        });
         mVideoView.addOnStateChangeListener(new xyz.doikki.videoplayer.player.BaseVideoView.SimpleOnStateChangeListener() {
             @Override
             public void onPlayStateChanged(int state) {
@@ -354,6 +361,7 @@ public class PlayActivity extends BaseActivity {
 
             @Override
             public void replay(boolean replay) {
+                if (mVideoView == null || (!replay && !mVideoView.beginManualRefresh())) return;
                 autoRetryCount = 0;
                 play(replay);
             }
@@ -681,7 +689,8 @@ public class PlayActivity extends BaseActivity {
     }
 
     private void errorWithRetry(String err, boolean finish, boolean playbackError) {
-        AbstractPlayer activePlayer = mVideoView == null ? null : mVideoView.getMediaPlayer();
+        if (mVideoView == null || mVideoView.failRefresh()) return;
+        AbstractPlayer activePlayer = mVideoView.getMediaPlayer();
         boolean recoverInSystem = playbackError && activePlayer != null
                 ? activePlayer instanceof AndroidMediaPlayer : systemPlayback;
         if (recoverInSystem) {
@@ -831,6 +840,11 @@ public class PlayActivity extends BaseActivity {
                             mVideoView.setUrl(url, headers);
                         } else {
                             mVideoView.setUrl(url);
+                        }
+                        if (BuildConfig.DEBUG) {
+                            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                                    + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                                    + " attempt=" + playbackAttempt + " event=start_play");
                         }
                         mVideoView.start();
                         mController.resetSpeed();
@@ -1261,6 +1275,7 @@ public class PlayActivity extends BaseActivity {
         sourceViewModel.playResult.removeObserver(mObserverPlayResult);
         if (mVideoView != null) {
             mVideoView.release();
+            mVideoView.clearResumePoint();
             mVideoView = null;
         }
         stopLoadWebView(true);
@@ -1464,6 +1479,12 @@ public class PlayActivity extends BaseActivity {
 
     private void play(boolean reset, boolean automaticRecovery) {
         if (mVodInfo == null) return;
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                    + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                    + " attempt=" + playbackAttempt + " event=request_play reset=" + reset
+                    + " systemRecovery=" + automaticRecovery);
+        }
         if (!automaticRecovery) {
             cancelRecoveryTasks();
             playbackSession++;
@@ -1476,7 +1497,8 @@ public class PlayActivity extends BaseActivity {
         }
         List<String> episode = Arrays.asList(mVodInfo.sourceKey, mVodInfo.id, mVodInfo.playFlag,
                 String.valueOf(mVodInfo.getplayIndex()));
-        if (!episode.equals(retryEpisode)) {
+        boolean episodeChanged = !episode.equals(retryEpisode);
+        if (episodeChanged) {
             retryEpisode = episode;
             autoRetryCount = 0;
         }
@@ -1492,16 +1514,20 @@ public class PlayActivity extends BaseActivity {
 
         stopParse();
         initParseLoadFound();
-        if (mVideoView != null) mVideoView.release();
+        if (mVideoView != null) {
+            mVideoView.release();
+            if (episodeChanged) mVideoView.clearResumePoint();
+        }
         subtitleCacheKey = mVodInfo.sourceKey + "-" + mVodInfo.id + "-" + mVodInfo.playFlag + "-" + mVodInfo.getplayIndex() + "-" + vs.name + "-subt";
-        progressKey = mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
-        //重新播放清除现有进度
+        boolean drive = vs.url.startsWith("tvbox-drive://");
+        progressKey = drive ? vs.url.substring("tvbox-drive://".length())
+                : mVodInfo.sourceKey + mVodInfo.id + mVodInfo.playFlag + mVodInfo.getplayIndex();
         if (reset) {
+            if (mVideoView != null) mVideoView.clearResumePoint();
             CacheManager.delete(MD5.string2MD5(progressKey), 0);
             CacheManager.delete(MD5.string2MD5(subtitleCacheKey), "");
         }
-        if (vs.url.startsWith("tvbox-drive://")) {
-            progressKey = vs.url.replace("tvbox-drive://", "");
+        if (drive) {
             // takagen99: Quick Fix for Media Options in Drive playback
             initPlayerDrive();
             mController.showParse(false);

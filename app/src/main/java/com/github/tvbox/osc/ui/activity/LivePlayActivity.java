@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -27,6 +28,7 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.request.RequestOptions;
 import com.chad.library.adapter.base.BaseQuickAdapter;
+import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
@@ -39,6 +41,7 @@ import com.github.tvbox.osc.bean.LivePlayerManager;
 import com.github.tvbox.osc.bean.LiveSettingGroup;
 import com.github.tvbox.osc.bean.LiveSettingItem;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.player.StallGuard;
 import com.github.tvbox.osc.player.controller.LiveController;
 import com.github.tvbox.osc.ui.adapter.ApiHistoryDialogAdapter;
 import com.github.tvbox.osc.ui.adapter.LiveChannelGroupAdapter;
@@ -155,6 +158,12 @@ public class LivePlayActivity extends BaseActivity {
     public String epgStringAddress = "";
     SimpleDateFormat timeFormat = new SimpleDateFormat("yyyy-MM-dd");
     private final Handler mHandler = new Handler();
+    private LivePlaybackTimeout liveTimeout;
+    private Runnable timeoutTask;
+    private long nextTimeoutAt;
+    private boolean foreground;
+    private boolean paused;
+    private boolean timeShiftPlayback;
     private static LiveChannelItem channel_Name = null;
     private static final Hashtable hsEpg = new Hashtable();
     private TextView tvTime;
@@ -309,7 +318,7 @@ public class LivePlayActivity extends BaseActivity {
 
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {
-                mIsDragging = true;
+                beginLiveSeek();
             }
 
             @Override
@@ -326,7 +335,7 @@ public class LivePlayActivity extends BaseActivity {
 
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
                     if (keycode == KeyEvent.KEYCODE_DPAD_LEFT || keycode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                        mIsDragging = true;
+                        beginLiveSeek();
                     }
                 } else if (event.getAction() == KeyEvent.ACTION_UP) {
                     mIsDragging = false;
@@ -372,7 +381,7 @@ public class LivePlayActivity extends BaseActivity {
             mHandler.removeCallbacks(mHideChannelInfoRun);
             mHandler.post(mHideChannelInfoRun);
         } else {
-            mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+            if (liveTimeout != null) liveTimeout.cancelChangeSource();
             mHandler.removeCallbacks(mUpdateNetSpeedRun);
             mHandler.removeCallbacks(mUpdateTimeRun);
             mHandler.removeCallbacks(tv_sys_timeRunnable);
@@ -493,8 +502,10 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
         if (mVideoView != null) {
             mVideoView.resume();
+            scheduleLiveTimeout();
         }
     }
 
@@ -506,6 +517,9 @@ public class LivePlayActivity extends BaseActivity {
 
     @Override
     protected void onPause() {
+        foreground = false;
+        if (liveTimeout != null) liveTimeout.breakContinuity();
+        scheduleLiveTimeout();
         super.onPause();
         if (mVideoView != null) {
             if (supportsPiPMode()) {
@@ -538,6 +552,7 @@ public class LivePlayActivity extends BaseActivity {
 
     @Override
     protected void onDestroy() {
+        cancelLiveTimeout();
         super.onDestroy();
         if (mVideoView != null) {
             mVideoView.release();
@@ -878,7 +893,7 @@ public class LivePlayActivity extends BaseActivity {
         });
     }
 
-    private boolean replayChannel() {
+    private boolean replayChannel(boolean recovering) {
         if (mVideoView == null) return true;
         mVideoView.release();
         currentLiveChannelItem = getLiveChannels(currentChannelGroupIndex).get(currentLiveChannelIndex);
@@ -899,7 +914,7 @@ public class LivePlayActivity extends BaseActivity {
         getEpg(new Date());
         mVideoView.setUrl(currentLiveChannelItem.getUrl(), setPlayHeaders(currentLiveChannelItem.getUrl()));
         showChannelInfo();
-        mVideoView.start();
+        startLivePlayback(false, recovering);
         return true;
     }
 
@@ -941,7 +956,7 @@ public class LivePlayActivity extends BaseActivity {
         getEpg(new Date());
         mVideoView.setUrl(currentLiveChannelItem.getUrl(), setPlayHeaders(currentLiveChannelItem.getUrl()));
         showChannelInfo();
-        mVideoView.start();
+        startLivePlayback(false, false);
         return true;
     }
 
@@ -1071,11 +1086,19 @@ public class LivePlayActivity extends BaseActivity {
 
             @Override
             public void playStateChanged(int playState) {
+                boolean sampleNow = liveTimeout != null && (playState == VideoView.STATE_BUFFERING
+                        || playState == VideoView.STATE_PLAYING || playState == VideoView.STATE_BUFFERED)
+                        && liveTimeout.changesBuffering(playState == VideoView.STATE_BUFFERING);
                 switch (playState) {
                     case VideoView.STATE_IDLE:
+                        cancelLiveTimeout();
+                        break;
                     case VideoView.STATE_PAUSED:
+                        paused = true;
+                        if (liveTimeout != null) liveTimeout.interrupt();
                         break;
                     case VideoView.STATE_PREPARED:
+                        if (liveTimeout != null) liveTimeout.interrupt();
                         // takagen99 : Retrieve Video Resolution & Retrieve Video Duration
                         if (mVideoView.getVideoSize().length >= 2) {
                             tv_size.setText(mVideoView.getVideoSize()[0] + " x " + mVideoView.getVideoSize()[1]);
@@ -1097,31 +1120,26 @@ public class LivePlayActivity extends BaseActivity {
                     case VideoView.STATE_BUFFERED:
                     case VideoView.STATE_PLAYING:
                         currentLiveChangeSourceTimes = 0;
-                        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
-                        mHandler.removeCallbacks(mConnectTimeoutReplayRun);
+                        if (playState == VideoView.STATE_PLAYING) paused = false;
+                        if (liveTimeout != null) liveTimeout.playing();
                         break;
                     case VideoView.STATE_ERROR:
                     case VideoView.STATE_PLAYBACK_COMPLETED:
-                        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
-                        mHandler.removeCallbacks(mConnectTimeoutReplayRun);
-                        if (Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2) == 0) {
-                            //缓冲30s重新播放
-                            mHandler.postDelayed(mConnectTimeoutReplayRun, 30 * 1000L);
-                        } else {
-                            mHandler.post(mConnectTimeoutChangeSourceRun);
-                        }
-                        break;
                     case VideoView.STATE_PREPARING:
                     case VideoView.STATE_BUFFERING:
-                        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
-                        mHandler.removeCallbacks(mConnectTimeoutReplayRun);
-                        if (Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2) == 0) {
-                            //缓冲30s重新播放
-                            mHandler.postDelayed(mConnectTimeoutReplayRun, 30 * 1000L);
-                        } else {
-                            mHandler.postDelayed(mConnectTimeoutChangeSourceRun, (Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2)) * 5000L);
+                        if (liveTimeout != null) {
+                            liveTimeout.waiting(SystemClock.uptimeMillis(), Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2),
+                                    playState == VideoView.STATE_BUFFERING,
+                                    playState == VideoView.STATE_ERROR || playState == VideoView.STATE_PLAYBACK_COMPLETED);
                         }
                         break;
+                }
+                if (sampleNow && foreground && !paused && !timeShiftPlayback) {
+                    mHandler.removeCallbacks(timeoutTask);
+                    nextTimeoutAt = 0;
+                    checkLiveTimeout(liveTimeout);
+                } else {
+                    scheduleLiveTimeout();
                 }
             }
 
@@ -1141,27 +1159,87 @@ public class LivePlayActivity extends BaseActivity {
         mVideoView.setProgressManager(null);
     }
 
-    private final Runnable mConnectTimeoutChangeSourceRun = new Runnable() {
-        @Override
-        public void run() {
-            if (currentLiveChannelItem == null) return;
-            currentLiveChangeSourceTimes++;
-            if (currentLiveChangeSourceTimes >= currentLiveChannelItem.getSourceNum()) {
-                currentLiveChangeSourceTimes = 0;
-                Integer[] groupChannelIndex = getNextChannel(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? -1 : 1);
-                playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
-            } else {
-                playNextSource();
-            }
-        }
-    };
+    private void traceLiveTimeout(String action) {
+        if (!BuildConfig.DEBUG) return;
+        android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+                + " view=" + System.identityHashCode(mVideoView) + " event=" + action);
+    }
 
-    private final Runnable mConnectTimeoutReplayRun = new Runnable() {
-        @Override
-        public void run() {
-            replayChannel();
+    private void beginLiveSeek() {
+        mIsDragging = true;
+        if (liveTimeout != null) liveTimeout.breakContinuity();
+    }
+
+    private void startLivePlayback(boolean timeShift, boolean recovering) {
+        cancelLiveTimeout();
+        paused = false;
+        timeShiftPlayback = timeShift;
+        liveTimeout = new LivePlaybackTimeout(currentLiveChannelItem, StallGuard.AUTO_REFRESH_ENABLED && !timeShift,
+                Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 2), recovering);
+        LivePlaybackTimeout session = liveTimeout;
+        timeoutTask = () -> checkLiveTimeout(session);
+        mVideoView.start();
+    }
+
+    private void cancelLiveTimeout() {
+        if (timeoutTask != null) mHandler.removeCallbacks(timeoutTask);
+        timeoutTask = null;
+        nextTimeoutAt = 0;
+        liveTimeout = null;
+    }
+
+    private void scheduleLiveTimeout() {
+        if (liveTimeout == null) return;
+        long now = SystemClock.uptimeMillis();
+        long delay = liveTimeout.delayMs(now, foreground && !paused && !timeShiftPlayback);
+        if (delay >= 0 && nextTimeoutAt != 0 && nextTimeoutAt <= now + delay) return;
+        mHandler.removeCallbacks(timeoutTask);
+        nextTimeoutAt = 0;
+        if (delay >= 0) {
+            nextTimeoutAt = now + delay;
+            mHandler.postAtTime(timeoutTask, nextTimeoutAt);
         }
-    };
+    }
+
+    private void checkLiveTimeout(LivePlaybackTimeout session) {
+        if (session != liveTimeout || !session.matches(currentLiveChannelItem) || isFinishing() || mVideoView == null) return;
+        nextTimeoutAt = 0;
+        int state = mVideoView.getCurrentPlayState();
+        boolean eligible = foreground && !paused && !timeShiftPlayback && !mIsDragging
+                && (state == VideoView.STATE_PLAYING || state == VideoView.STATE_BUFFERED || state == VideoView.STATE_BUFFERING);
+        long position = eligible ? mVideoView.getCurrentPosition() : -1;
+        if (session != liveTimeout || !session.matches(currentLiveChannelItem)) return;
+        LivePlaybackTimeout.Action action = session.tick(SystemClock.uptimeMillis(), SystemClock.elapsedRealtime(), position, eligible);
+        if (session.observed() && !StallGuard.AUTO_REFRESH_ENABLED) traceLiveTimeout("live_stall_observed");
+        switch (action) {
+            case REPLAY_STALL:
+                if (currentChannelGroupIndex < 0 || currentChannelGroupIndex >= liveChannelGroupList.size()) return;
+                ArrayList<LiveChannelItem> channels = getLiveChannels(currentChannelGroupIndex);
+                if (currentLiveChannelIndex < 0 || currentLiveChannelIndex >= channels.size()
+                        || !session.matches(channels.get(currentLiveChannelIndex))) return;
+                traceLiveTimeout("live_stall_replay");
+                replayChannel(true);
+                return;
+            case REPLAY:
+                traceLiveTimeout("live_timeout_replay");
+                replayChannel(false);
+                return;
+            case CHANGE_SOURCE:
+                traceLiveTimeout("live_timeout_change_source");
+                currentLiveChangeSourceTimes++;
+                if (currentLiveChangeSourceTimes >= currentLiveChannelItem.getSourceNum()) {
+                    currentLiveChangeSourceTimes = 0;
+                    Integer[] groupChannelIndex = getNextChannel(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? -1 : 1);
+                    playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
+                } else {
+                    playNextSource();
+                }
+                return;
+            case NONE:
+                break;
+        }
+        scheduleLiveTimeout();
+    }
 
     private void initEpgListView() {
         mEpgInfoGridView.setHasFixedSize(true);
@@ -1211,7 +1289,7 @@ public class LivePlayActivity extends BaseActivity {
                     mVideoView.release();
                     isSHIYI = false;
                     mVideoView.setUrl(currentLiveChannelItem.getUrl(), setPlayHeaders(currentLiveChannelItem.getUrl()));
-                    mVideoView.start();
+                    startLivePlayback(false, false);
                     epgListAdapter.setShiyiSelection(-1, false, timeFormat.format(date));
                 }
                 if (now.compareTo(selectedData.startdateTime) < 0) {
@@ -1221,7 +1299,7 @@ public class LivePlayActivity extends BaseActivity {
                     shiyi_time = shiyiStartdate + "-" + shiyiEnddate;
                     isSHIYI = true;
                     mVideoView.setUrl(currentLiveChannelItem.getUrl() + "?playseek=" + shiyi_time, setPlayHeaders(currentLiveChannelItem.getUrl()));
-                    mVideoView.start();
+                    startLivePlayback(true, false);
                     epgListAdapter.setShiyiSelection(position, true, timeFormat.format(date));
                     epgListAdapter.notifyDataSetChanged();
                     mEpgInfoGridView.setSelectedPosition(position);
@@ -1250,7 +1328,7 @@ public class LivePlayActivity extends BaseActivity {
                     mVideoView.release();
                     isSHIYI = false;
                     mVideoView.setUrl(currentLiveChannelItem.getUrl(), setPlayHeaders(currentLiveChannelItem.getUrl()));
-                    mVideoView.start();
+                    startLivePlayback(false, false);
                     epgListAdapter.setShiyiSelection(-1, false, timeFormat.format(date));
                 }
                 if (now.compareTo(selectedData.startdateTime) < 0) {
@@ -1260,7 +1338,7 @@ public class LivePlayActivity extends BaseActivity {
                     shiyi_time = shiyiStartdate + "-" + shiyiEnddate;
                     isSHIYI = true;
                     mVideoView.setUrl(currentLiveChannelItem.getUrl() + "?playseek=" + shiyi_time, setPlayHeaders(currentLiveChannelItem.getUrl()));
-                    mVideoView.start();
+                    startLivePlayback(true, false);
                     epgListAdapter.setShiyiSelection(position, true, timeFormat.format(date));
                     epgListAdapter.notifyDataSetChanged();
                     mEpgInfoGridView.setSelectedPosition(position);
@@ -1607,10 +1685,11 @@ public class LivePlayActivity extends BaseActivity {
                 mVideoView.release();
                 livePlayerManager.changeLivePlayerType(mVideoView, position, currentLiveChannelItem.getChannelName());
                 mVideoView.setUrl(currentLiveChannelItem.getUrl(), setPlayHeaders(currentLiveChannelItem.getUrl()));
-                mVideoView.start();
+                startLivePlayback(false, false);
                 break;
             case 3://超时换源
                 Hawk.put(HawkConfig.LIVE_CONNECT_TIMEOUT, position);
+                if (liveTimeout != null) liveTimeout.configure(position);
                 break;
             case 4://偏好设置
                 boolean select = false;
@@ -1691,6 +1770,7 @@ public class LivePlayActivity extends BaseActivity {
                             @Override
                             public void click(String liveURL) {
                                 Hawk.put(HawkConfig.LIVE_URL, liveURL);
+                                cancelLiveTimeout();
                                 liveChannelGroupList.clear();
                                 try {
                                     liveURL = Base64.encodeToString(liveURL.getBytes("UTF-8"), Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP);
