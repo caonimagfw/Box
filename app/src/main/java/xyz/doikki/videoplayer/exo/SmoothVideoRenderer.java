@@ -15,9 +15,9 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import java.util.ArrayList;
 
 /**
- * MediaCodec video renderer whose release times keep an even cadence on displays with unreliable
- * Choreographer vsync timestamps (e.g. MTK TV panels), where Exo's vsync snapping can release two
- * frames for the same vsync.
+ * MediaCodec video renderer that keeps an even release cadence when stream timestamps repeat a frame time
+ * (seen on 25fps-stamped 24p sources) or Choreographer vsync timestamps are unreliable (MTK TV panels);
+ * otherwise two frames target one vsync and the second flashes for a single vsync.
  */
 public final class SmoothVideoRenderer extends MediaCodecVideoRenderer {
     private static final int MAX_DROPPED_FRAMES_TO_NOTIFY = 50;
