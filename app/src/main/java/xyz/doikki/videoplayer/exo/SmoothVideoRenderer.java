@@ -1,0 +1,63 @@
+package xyz.doikki.videoplayer.exo;
+
+import android.content.Context;
+import android.os.Handler;
+
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
+import androidx.media3.exoplayer.video.VideoRendererEventListener;
+
+import java.util.ArrayList;
+
+/**
+ * MediaCodec video renderer whose release times keep an even cadence on displays with unreliable
+ * Choreographer vsync timestamps (e.g. MTK TV panels), where Exo's vsync snapping can release two
+ * frames for the same vsync.
+ */
+public final class SmoothVideoRenderer extends MediaCodecVideoRenderer {
+    private static final int MAX_DROPPED_FRAMES_TO_NOTIFY = 50;
+
+    private final FrameReleaseSmoother smoother = new FrameReleaseSmoother();
+    private float playbackSpeed = 1f;
+
+    private SmoothVideoRenderer(Context context, MediaCodecAdapter.Factory adapterFactory,
+                                MediaCodecSelector selector, long allowedJoiningTimeMs,
+                                boolean enableDecoderFallback, @Nullable Handler eventHandler,
+                                @Nullable VideoRendererEventListener eventListener) {
+        super(context, adapterFactory, selector, allowedJoiningTimeMs, enableDecoderFallback,
+                eventHandler, eventListener, MAX_DROPPED_FRAMES_TO_NOTIFY);
+    }
+
+    /** Replaces the default MediaCodec video renderer in place, keeping extension renderer order. */
+    public static void replaceDefault(ArrayList<Renderer> renderers, Context context,
+                               MediaCodecAdapter.Factory adapterFactory, MediaCodecSelector selector,
+                               long allowedJoiningTimeMs, boolean enableDecoderFallback,
+                               @Nullable Handler eventHandler, @Nullable VideoRendererEventListener eventListener) {
+        for (int i = 0; i < renderers.size(); i++) {
+            if (renderers.get(i).getClass() != MediaCodecVideoRenderer.class) continue;
+            renderers.set(i, new SmoothVideoRenderer(context, adapterFactory, selector,
+                    allowedJoiningTimeMs, enableDecoderFallback, eventHandler, eventListener));
+            return;
+        }
+    }
+
+    @Override
+    public void setPlaybackSpeed(float currentPlaybackSpeed, float targetPlaybackSpeed) throws ExoPlaybackException {
+        playbackSpeed = currentPlaybackSpeed;
+        smoother.reset();
+        super.setPlaybackSpeed(currentPlaybackSpeed, targetPlaybackSpeed);
+    }
+
+    @RequiresApi(21)
+    @Override
+    protected void renderOutputBufferV21(MediaCodecAdapter codec, int index, long presentationTimeUs, long releaseTimeNs) {
+        boolean active = getState() == STATE_STARTED && playbackSpeed == 1f;
+        long adjusted = smoother.adjust(presentationTimeUs, releaseTimeNs, System.nanoTime(), active);
+        super.renderOutputBufferV21(codec, index, presentationTimeUs, adjusted);
+    }
+}

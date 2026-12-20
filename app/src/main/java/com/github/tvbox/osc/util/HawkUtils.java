@@ -1,8 +1,12 @@
 package com.github.tvbox.osc.util;
 
 import android.content.Context;
+import android.os.Handler;
 
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.video.VideoRendererEventListener;
 
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
@@ -10,9 +14,11 @@ import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.bean.IJKCode;
 import com.orhanobut.hawk.Hawk;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
+import xyz.doikki.videoplayer.exo.SmoothVideoRenderer;
 
 public class HawkUtils {
 
@@ -130,10 +136,32 @@ public class HawkUtils {
         int renderer = getExoRenderer();
         switch (renderer) {
             case 1:
-                return new NextRenderersFactory(context);
+                return new NextRenderersFactory(context) {
+                    @Override
+                    protected void buildVideoRenderers(Context context, int extensionRendererMode,
+                                                       MediaCodecSelector selector, boolean enableDecoderFallback,
+                                                       Handler handler, VideoRendererEventListener listener,
+                                                       long allowedJoiningTimeMs, ArrayList<Renderer> out) {
+                        super.buildVideoRenderers(context, extensionRendererMode, selector, enableDecoderFallback,
+                                handler, listener, allowedJoiningTimeMs, out);
+                        SmoothVideoRenderer.replaceDefault(out, context, getCodecAdapterFactory(), selector,
+                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener);
+                    }
+                };
             case 0:
             default:
-                return new DefaultRenderersFactory(context);
+                return new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildVideoRenderers(Context context, int extensionRendererMode,
+                                                       MediaCodecSelector selector, boolean enableDecoderFallback,
+                                                       Handler handler, VideoRendererEventListener listener,
+                                                       long allowedJoiningTimeMs, ArrayList<Renderer> out) {
+                        super.buildVideoRenderers(context, extensionRendererMode, selector, enableDecoderFallback,
+                                handler, listener, allowedJoiningTimeMs, out);
+                        SmoothVideoRenderer.replaceDefault(out, context, getCodecAdapterFactory(), selector,
+                                allowedJoiningTimeMs, enableDecoderFallback, handler, listener);
+                    }
+                };
         }
     }
 

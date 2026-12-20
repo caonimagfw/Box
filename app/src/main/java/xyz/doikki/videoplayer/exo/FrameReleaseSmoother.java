@@ -1,0 +1,43 @@
+package xyz.doikki.videoplayer.exo;
+
+/**
+ * Smooths the presentation-time to release-time offset so SurfaceFlinger, not Choreographer, picks the vsync.
+ */
+final class FrameReleaseSmoother {
+    private static final long RESET_THRESHOLD_NS = 50_000_000L;
+    private static final long IMMEDIATE_RELEASE_NS = 1_000_000L;
+    private static final int SMOOTHING_FACTOR = 16;
+
+    private boolean hasOffset;
+    private long offsetNs;
+
+    void reset() {
+        hasOffset = false;
+    }
+
+    /**
+     * @param presentationTimeUs frame timestamp in microseconds
+     * @param releaseTimeNs release time chosen by ExoPlayer, in {@link System#nanoTime()} base
+     * @param nowNs current {@link System#nanoTime()}
+     * @param active false when the renderer is not started or not at 1.0x speed
+     * @return release time to pass to MediaCodec, in nanoseconds
+     */
+    long adjust(long presentationTimeUs, long releaseTimeNs, long nowNs, boolean active) {
+        if (!active) {
+            reset();
+            return releaseTimeNs;
+        }
+        // Forced renders (first frame, paused seek) use "now"; their offset is meaningless.
+        if (releaseTimeNs - nowNs < IMMEDIATE_RELEASE_NS) return releaseTimeNs;
+        long presentationNs = presentationTimeUs * 1000L;
+        long sampleNs = releaseTimeNs - presentationNs;
+        // Vsync snapping errors stay within ~3 vsyncs; larger jumps are seeks, resumes or clock resyncs.
+        if (!hasOffset || Math.abs(sampleNs - offsetNs) > RESET_THRESHOLD_NS) {
+            hasOffset = true;
+            offsetNs = sampleNs;
+            return releaseTimeNs;
+        }
+        offsetNs += (sampleNs - offsetNs) / SMOOTHING_FACTOR;
+        return presentationNs + offsetNs;
+    }
+}
