@@ -28,7 +28,7 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.request.RequestOptions;
 import com.chad.library.adapter.base.BaseQuickAdapter;
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
@@ -1160,8 +1160,8 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private void traceLiveTimeout(String action) {
-        if (!BuildConfig.DEBUG) return;
-        android.util.Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (!PlaybackLog.isEnabled()) return;
+        PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                 + " view=" + System.identityHashCode(mVideoView) + " event=" + action);
     }
 

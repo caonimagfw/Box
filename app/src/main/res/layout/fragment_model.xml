@@ -1415,6 +1415,18 @@
 
                 <include layout="@layout/setting_network_update" />
 
+                <TextView
+                    android:id="@+id/tvPlaybackDiagnostics"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/vs_50"
+                    android:layout_marginBottom="@dimen/vs_10"
+                    android:background="@drawable/shape_setting_model_focus"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="@dimen/vs_20"
+                    android:textColor="@android:color/white"
+                    android:textSize="@dimen/ts_24" />
+
                 <include layout="@layout/setting_github_proxy" />
 
                 <LinearLayout

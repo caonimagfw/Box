@@ -104,6 +104,8 @@
     <string name="github_proxy_address">Proxy address</string>
     <string name="ipv4_only_on">IPv4 only: On</string>
     <string name="ipv4_only_off">IPv4 only: Off</string>
+    <string name="playback_diagnostics_on">Playback diagnostics: On</string>
+    <string name="playback_diagnostics_off">Playback diagnostics: Off</string>
     <string name="update_check_on">Auto-check: On</string>
     <string name="update_check_off">Auto-check: Off</string>
     <string name="installed_version">Installed version: %1$s · Version Code: %2$d</string>

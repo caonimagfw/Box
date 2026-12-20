@@ -21,7 +21,7 @@ import com.aliyun.player.nativeclass.MediaInfo;
 import com.aliyun.player.nativeclass.PlayerConfig;
 import com.aliyun.player.nativeclass.TrackInfo;
 import com.aliyun.player.source.UrlSource;
-import com.github.tvbox.osc.BuildConfig;
+import com.github.tvbox.osc.util.PlaybackLog;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,8 +62,8 @@ public class AliMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
     };
     private void traceCallback(String event) {
-        if (!BuildConfig.DEBUG) return;
-        Log.d("TVBoxPlayback", "tMs=" + android.os.SystemClock.elapsedRealtime()
+        if (!PlaybackLog.isEnabled()) return;
+        PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
                 + " player=" + System.identityHashCode(this) + " event=" + event);
     }
 
