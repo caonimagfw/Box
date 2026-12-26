@@ -4,6 +4,8 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.net.TrafficStats;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
@@ -11,6 +13,7 @@ import androidx.annotation.NonNull;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.common.PlaybackParameters;
@@ -63,6 +66,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     private int retriedTimes = 0;
 
+    private final Handler retryHandler = new Handler(Looper.getMainLooper());
+    private Runnable retryTask;
+
     public ExoMediaPlayer(Context context) {
         mAppContext = context.getApplicationContext();
         mMediaSourceHelper = ExoMediaSourceHelper.getInstance(context);
@@ -82,8 +88,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
         if (mLoadControl == null) {
             mLoadControl = new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(20_000, 35_000, 1_500, 3_000)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setBufferDurationsMs(25_000, 50_000, 1_500, 3_500)
+                    .setTargetBufferBytes(48 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();
         }
@@ -223,6 +229,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void reset() {
+        cancelRetryTask();
         resetPreparation();
         retrying = false;
         if (mMediaPlayer != null) {
@@ -258,6 +265,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void release() {
+        cancelRetryTask();
         if (mMediaPlayer != null) {
             mMediaPlayer.removeListener(this);
             mMediaPlayer.release();
@@ -408,6 +416,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     private boolean retrying;
 
+    public void resetRetryBudget() {
+        if (retriedTimes != 0) retriedTimes = 0;
+    }
+
+    private void cancelRetryTask() {
+        if (retryTask == null) return;
+        retryHandler.removeCallbacks(retryTask);
+        retryTask = null;
+    }
+
     private void retrySource() {
         Long target = preparation.retryTarget(mIsPreparing,
                 mMediaPlayer.isCurrentMediaItemSeekable() && !mMediaPlayer.isCurrentMediaItemLive(),
@@ -419,30 +437,59 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         prepareAsync();
     }
 
+    private static boolean isNetworkPlaybackError(PlaybackException error) {
+        int httpStatus = -1;
+        Throwable cause = error.getCause();
+        if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+            httpStatus = ((HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+        }
+        return ExoRetryPolicy.isRetryableNetworkError(error.errorCode, httpStatus);
+    }
+
     @Override
     public void onPlayerError(@NonNull PlaybackException error) {
         if (mMediaPlayer == null) return;
         errorCode = error.errorCode;
+        if (!isNetworkPlaybackError(error)) {
+            reportError(error);
+            return;
+        }
         String proxyServer = Hawk.get(HawkConfig.PROXY_SERVER, "");
         String[] proxyServers = proxyServer.isEmpty() ? null : proxyServer.split("\\s+|,|;|，");
-        int limit = proxyServers == null ? 1 : proxyServers.length;
+        int limit = proxyServers == null ? ExoRetryPolicy.MAX_NETWORK_RETRIES : proxyServers.length;
         if (!PlaybackPreparation.canRetry(stallRefresh, retriedTimes, limit)) {
             reportError(error);
             return;
         }
-        try {
-            if (proxyServers != null) {
-                String[] ps = proxyServers[retriedTimes].split(":");
-                if (ps.length != 2) {
-                    reportError(error);
-                    return;
-                }
-                mMediaSourceHelper.setSocksProxy(ps[0], Integer.parseInt(ps[1]));
+        final int retryIndex = retriedTimes;
+        String[] proxy = null;
+        if (proxyServers != null) {
+            proxy = proxyServers[retryIndex].split(":");
+            if (proxy.length != 2) {
+                reportError(error);
+                return;
             }
-            retriedTimes++;
-            retrySource();
-        } catch (Exception e) {
-            reportError(error);
+        }
+        retriedTimes++;
+        long delayMs = proxyServers == null ? ExoRetryPolicy.playerRetryDelayMs(retryIndex) : 0L;
+        cancelRetryTask();
+        final String[] proxyConfig = proxy;
+        retryTask = () -> {
+            retryTask = null;
+            if (mMediaPlayer == null) return;
+            try {
+                if (proxyConfig != null) {
+                    mMediaSourceHelper.setSocksProxy(proxyConfig[0], Integer.parseInt(proxyConfig[1]));
+                }
+                retrySource();
+            } catch (Exception e) {
+                reportError(error);
+            }
+        };
+        if (delayMs > 0) {
+            retryHandler.postDelayed(retryTask, delayMs);
+        } else {
+            retryTask.run();
         }
     }
 

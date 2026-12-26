@@ -209,7 +209,7 @@ public class PlaybackHttpProxyTest {
         }
     }
 
-    @Test public void retriesTransientFailureBeforeUpstreamHeadersAtMostOnce() throws Exception {
+    @Test public void retriesTransientFailureBeforeUpstreamHeadersWithBackoffBudget() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.routes.put("/playlist.m3u8", request -> manifest(media("", "transient.ts", "always.ts")));
             fixture.routes.put("/transient.ts", request -> segment(TS));
@@ -228,10 +228,50 @@ public class PlaybackHttpProxyTest {
             }).build();
             List<String> links = fixture.links(fixture.wrap("/playlist.m3u8", 2, -1));
             fixture.assertStatus(links.get(1), 502);
-            assertEquals(2, alwaysAttempts.get());
+            assertEquals(4, alwaysAttempts.get());
             assertArrayEquals(TS, fixture.get(links.get(0)));
             assertEquals(2, transientAttempts.get());
             assertEquals(1, fixture.count("/transient.ts"));
+        }
+    }
+
+    @Test public void foregroundRetriesAfterBackgroundPrefetchFailure() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            AtomicInteger nextAttempts = new AtomicInteger();
+            fixture.upstreamClient = fixture.upstreamClient.newBuilder().addInterceptor(chain -> {
+                if (chain.request().url().encodedPath().equals("/next.ts")
+                        && nextAttempts.incrementAndGet() <= 2) {
+                    throw new java.net.SocketException("Test repeated disconnect before headers");
+                }
+                return chain.proceed(chain.request());
+            }).build();
+            fixture.routes.put("/playlist.m3u8", request -> manifest(media("", "first.ts", "next.ts")));
+            fixture.routes.put("/first.ts", request -> segment(TS));
+            fixture.routes.put("/next.ts", request -> segment(TS));
+            List<String> links = fixture.links(fixture.wrap("/playlist.m3u8", 2, -1));
+            assertArrayEquals(TS, fixture.get(links.get(0)));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (nextAttempts.get() < 1 && System.nanoTime() < until) Thread.sleep(5);
+            assertEquals(1, nextAttempts.get());
+            assertArrayEquals(TS, fixture.get(links.get(1)));
+            assertEquals(3, nextAttempts.get());
+            assertEquals(1, fixture.count("/next.ts"));
+        }
+    }
+
+    @Test public void directRequestsRetryTransientConnectionFailureOnce() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.routes.put("/direct.m3u8", request -> manifest(media("", "first.ts")));
+            AtomicInteger attempts = new AtomicInteger();
+            fixture.upstreamClient = fixture.upstreamClient.newBuilder().addInterceptor(chain -> {
+                if (chain.request().url().encodedPath().equals("/direct.m3u8") && attempts.incrementAndGet() == 1) {
+                    throw new java.net.SocketException("Test disconnect before headers");
+                }
+                return chain.proceed(chain.request());
+            }).build();
+            List<String> links = fixture.links(fixture.wrap("/direct.m3u8", 0, -1));
+            assertEquals(1, links.size());
+            assertEquals(2, attempts.get());
         }
     }
 
@@ -383,7 +423,7 @@ public class PlaybackHttpProxyTest {
         final PlaybackHttpProxy.Session session = new PlaybackHttpProxy.Session();
         final SlabPool pool = new SlabPool(4096, 128);
         final OkHttpClient player = new OkHttpClient.Builder().retryOnConnectionFailure(false)
-                .readTimeout(3, TimeUnit.SECONDS).build();
+                .readTimeout(10, TimeUnit.SECONDS).build();
         OkHttpClient upstreamClient = new OkHttpClient.Builder().build();
         final NanoHTTPD upstream = new NanoHTTPD("127.0.0.1", 0) {
             @Override public NanoHTTPD.Response serve(IHTTPSession request) {

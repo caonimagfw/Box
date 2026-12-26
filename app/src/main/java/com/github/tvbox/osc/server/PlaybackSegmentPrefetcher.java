@@ -29,6 +29,11 @@ final class PlaybackSegmentPrefetcher {
     private static final long REQUEST_NANOS = TimeUnit.SECONDS.toNanos(15);
     private static final long PREFETCH_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(60);
     private static final long HANDOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(350);
+    private static final long[] RETRY_DELAYS_NANOS = {
+            TimeUnit.MILLISECONDS.toNanos(200),
+            TimeUnit.MILLISECONDS.toNanos(600),
+            TimeUnit.MILLISECONDS.toNanos(1500)
+    };
 
     interface CallFactory {
         Call create(HttpUrl url);
@@ -56,7 +61,6 @@ final class PlaybackSegmentPrefetcher {
         final PrefetchPlaylist.Segment segment;
         final boolean background;
         final long deadline;
-        boolean canRetry;
         boolean terminalFailure;
         boolean running;
         boolean cancelled;
@@ -151,7 +155,6 @@ final class PlaybackSegmentPrefetcher {
         synchronized (this) {
             if (closed || deadline - start <= 0) throw new IOException("Playback segment deadline expired");
             if (!segment.playlist.retired) select(segment, start);
-            boolean usedSpeculativeCall = false;
             Job joined = null;
             while (true) {
                 if (closed) throw new IOException("Playback segment cancelled");
@@ -170,11 +173,9 @@ final class PlaybackSegmentPrefetcher {
                     if (joined != null && joined.terminalFailure) throw new IOException("Unrecoverable playback segment failure");
                     if (deadline - System.nanoTime() <= 0) throw new IOException("Playback segment deadline expired");
                     owner = new Job(segment, false, deadline);
-                    owner.canRetry = !usedSpeculativeCall && (joined == null || joined.call == null);
                     jobs.put(segment, owner);
                     break;
                 }
-                usedSpeculativeCall |= existing.background && existing.call != null;
                 joined = existing;
                 long now = System.nanoTime();
                 if (existing.background && (!existing.running || now - grace >= 0)) {
@@ -207,7 +208,7 @@ final class PlaybackSegmentPrefetcher {
     private Result openForeground(Job job) throws IOException {
         boolean transferred = false;
         try {
-            Response response = execute(job, job.canRetry);
+            Response response = execute(job, !job.background);
             ResponseBody body = response.body();
             if (body == null || response.code() == 204 || response.code() == 304) {
                 if (body != null) response.close();
@@ -222,7 +223,8 @@ final class PlaybackSegmentPrefetcher {
     }
 
     private Response execute(Job job, boolean retry) throws IOException {
-        for (int attempt = 0; ; attempt++) {
+        int retries = 0;
+        for (;;) {
             Call call;
             synchronized (this) {
                 long remaining = job.deadline - System.nanoTime();
@@ -234,11 +236,30 @@ final class PlaybackSegmentPrefetcher {
             try {
                 Response response = call.execute();
                 int code = response.code();
-                if (!retry || attempt != 0 || (code != 502 && code != 503 && code != 504)
+                if (!retry || retries >= RETRY_DELAYS_NANOS.length || (code != 502 && code != 503 && code != 504)
                         || call.isCanceled() || job.deadline - System.nanoTime() <= 0) return response;
                 if (response.body() != null) response.close();
             } catch (IOException e) {
-                if (!retry || attempt != 0 || call.isCanceled() || !isTransient(e)) throw e;
+                if (!retry || retries >= RETRY_DELAYS_NANOS.length || call.isCanceled() || !isTransient(e)) throw e;
+            }
+            waitBeforeRetry(job, RETRY_DELAYS_NANOS[retries]);
+            retries++;
+        }
+    }
+
+    private synchronized void waitBeforeRetry(Job job, long delayNanos) throws IOException {
+        long wakeAt = System.nanoTime() + delayNanos;
+        while (true) {
+            if (closed || job.cancelled) throw new IOException("Playback segment cancelled");
+            long remaining = job.deadline - System.nanoTime();
+            if (remaining <= 0) throw new IOException("Playback segment deadline expired");
+            long wait = Math.min(remaining, wakeAt - System.nanoTime());
+            if (wait <= 0) return;
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Playback segment interrupted");
             }
         }
     }
@@ -418,6 +439,7 @@ final class PlaybackSegmentPrefetcher {
         double estimatedDownload = averageBytesPerSecond > 0 ? averageSegmentBytes / averageBytesPerSecond : 0;
         int desired = estimatedDownload > 0 ? (int) Math.ceil(1 + estimatedDownload / Math.max(0.25, consumption))
                 : (int) Math.ceil(8 / Math.max(1, current.seconds));
+        desired = Math.max(2, desired);
         int spare = pool.getMaxSlabs() - pool.getInUseCount();
         int expectedSlabs = averageSegmentBytes > 0 ? (int) Math.ceil(averageSegmentBytes / pool.getSlabSize()) : 4;
         return Math.min(threads, Math.min(desired, Math.max(0, spare / Math.max(1, expectedSlabs))));

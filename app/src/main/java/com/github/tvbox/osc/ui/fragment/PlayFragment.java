@@ -58,6 +58,7 @@ import com.github.tvbox.osc.player.EXOmPlayer;
 import com.github.tvbox.osc.player.IjkmPlayer;
 import com.github.tvbox.osc.player.MyVideoView;
 import com.github.tvbox.osc.player.SystemPlaybackRecovery;
+import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
 import xyz.doikki.videoplayer.player.AndroidMediaPlayer;
 import com.github.tvbox.osc.player.TrackInfo;
 import com.github.tvbox.osc.player.TrackInfoBean;
@@ -264,16 +265,23 @@ public class PlayFragment extends BaseLazyFragment {
             }
         };
         mVideoView.setProgressManager(progressManager);
-        mVideoView.setRefreshActions(() -> play(false), () -> {
+        mVideoView.setRefreshActions(this::handleStallRefresh, () -> {
+            if (stallRefreshInPlace) {
+                stallRefreshInPlace = false;
+                play(false);
+                return;
+            }
             cancelRecoveryTasks();
             stopParse();
             mVideoView.release();
             setTip("播放恢复失败，请手动刷新", false, true);
             mController.showPlaybackRecoveryActions();
         });
+        mVideoView.setStablePlaybackAction(this::onPlaybackStable);
         mVideoView.addOnStateChangeListener(new xyz.doikki.videoplayer.player.BaseVideoView.SimpleOnStateChangeListener() {
             @Override
             public void onPlayStateChanged(int state) {
+                if (state == MyVideoView.STATE_PLAYING) stallRefreshInPlace = false;
                 if (state != MyVideoView.STATE_PLAYING || !systemRecovery.isRecovering()) return;
                 if (mVideoView.getMediaPlayer() instanceof AndroidMediaPlayer
                         && ((AndroidMediaPlayer) mVideoView.getMediaPlayer()).hasStartedPlayback()) {
@@ -336,6 +344,8 @@ public class PlayFragment extends BaseLazyFragment {
                 recoveryUrl = null;
                 recoveryHeaders = null;
                 recoveryPosition = 0;
+                addressReuseCount = 0;
+                stallRefreshInPlace = false;
                 if (systemPlayback && mVideoView != null) mVideoView.release();
                 doParse(pb);
             }
@@ -792,6 +802,8 @@ public class PlayFragment extends BaseLazyFragment {
                         systemPlayback = !dash && mVodPlayerCfg.optInt("pl", Hawk.get(HawkConfig.PLAY_TYPE, 0)) == 0;
                         if (systemPlayback) {
                             triedRecoveryUrls.add(url);
+                        }
+                        if (!dash) {
                             recoveryUrl = url;
                             recoveryHeaders = headers == null ? null : new HashMap<>(headers);
                         }
@@ -1226,6 +1238,33 @@ public class PlayFragment extends BaseLazyFragment {
     private long recoveryPosition;
     private Runnable recoveryRetry;
     private final Runnable recoveryTimeout = this::stopSystemRecovery;
+    private static final int MAX_ADDRESS_REUSE = 2;
+    private boolean stallRefreshInPlace;
+    private int addressReuseCount;
+
+    private void handleStallRefresh() {
+        if (mVideoView == null) return;
+        if (recoveryUrl != null && !stallRefreshInPlace) {
+            stallRefreshInPlace = true;
+            if (PlaybackLog.isEnabled()) {
+                PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
+                        + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                        + " event=stall_refresh_inplace");
+            }
+            startPlayUrl(recoveryUrl, recoveryHeaders);
+            return;
+        }
+        stallRefreshInPlace = false;
+        play(false);
+    }
+
+    private void onPlaybackStable() {
+        systemRecovery.resetAttempts();
+        addressReuseCount = 0;
+        if (mVideoView != null && mVideoView.getMediaPlayer() instanceof ExoMediaPlayer) {
+            ((ExoMediaPlayer) mVideoView.getMediaPlayer()).resetRetryBudget();
+        }
+    }
 
     private void cancelRecoveryTasks() {
         playbackAttempt++;
@@ -1244,6 +1283,7 @@ public class PlayFragment extends BaseLazyFragment {
 
     private void stopSystemRecovery() {
         cancelRecoveryTasks();
+        stallRefreshInPlace = false;
         systemRecovery.stop();
         stopParse();
         initParseLoadFound();
@@ -1256,8 +1296,8 @@ public class PlayFragment extends BaseLazyFragment {
         if (systemRecovery.isStopped() || systemRecovery.isScheduled()) return;
         AbstractPlayer player = mVideoView == null ? null : mVideoView.getMediaPlayer();
         AndroidMediaPlayer systemPlayer = player instanceof AndroidMediaPlayer ? (AndroidMediaPlayer) player : null;
-        boolean reuseAddress = playbackError && !systemRecovery.isRecovering()
-                && systemPlayer != null && systemPlayer.isTransientReadError() && recoveryUrl != null;
+        boolean reuseAddress = playbackError && systemPlayer != null && systemPlayer.isTransientReadError()
+                && recoveryUrl != null && addressReuseCount < MAX_ADDRESS_REUSE;
         if (systemPlayer != null && systemPlayer.hasStartedPlayback()) {
             recoveryPosition = mVideoView.getLastKnownPosition();
         }
@@ -1271,6 +1311,7 @@ public class PlayFragment extends BaseLazyFragment {
             stopSystemRecovery();
             return;
         }
+        if (reuseAddress) addressReuseCount++;
         cancelRecoveryTasks();
         stopParse();
         mVideoView.release();
@@ -1379,6 +1420,8 @@ public class PlayFragment extends BaseLazyFragment {
             recoveryUrl = null;
             recoveryHeaders = null;
             recoveryPosition = 0;
+            addressReuseCount = 0;
+            stallRefreshInPlace = false;
             systemPlayback = mVodPlayerCfg.optInt("pl", Hawk.get(HawkConfig.PLAY_TYPE, 0)) == 0;
         }
         List<String> episode = Arrays.asList(mVodInfo.sourceKey, mVodInfo.id, mVodInfo.playFlag,

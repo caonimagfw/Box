@@ -41,6 +41,11 @@ public final class SystemPlaybackRecovery {
         scheduled = false;
     }
 
+    public void resetAttempts() {
+        if (stopped || scheduled || deadline != 0) return;
+        attempts = 0;
+    }
+
     public void stop() {
         recovered();
         stopped = true;

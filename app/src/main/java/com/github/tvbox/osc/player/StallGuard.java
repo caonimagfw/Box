@@ -2,6 +2,7 @@ package com.github.tvbox.osc.player;
 
 public final class StallGuard {
     public static final boolean AUTO_REFRESH_ENABLED = false;
+    public static final boolean VOD_AUTO_REFRESH_ENABLED = true;
     private static final long MAX_GAP_MS = 1_000;
     private static final long STABLE_MS = 3_000;
     private final long thresholdMs;

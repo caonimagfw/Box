@@ -8,11 +8,14 @@ import android.text.TextUtils;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSourceException;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
@@ -24,6 +27,8 @@ import androidx.media3.exoplayer.rtsp.RtspMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
@@ -33,9 +38,11 @@ import com.github.tvbox.osc.util.FileUtils;
 import com.google.androidx.media3.exoplayer.ext.okhttp.OkHttpDataSource;
 
 import java.io.File;
-import java.lang.reflect.Field;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.util.HashMap;
 import java.util.Map;
 
 import okhttp3.OkHttpClient;
@@ -43,12 +50,13 @@ import okhttp3.OkHttpClient;
 public final class ExoMediaSourceHelper {
 
     private static volatile ExoMediaSourceHelper sInstance;
+    private static final LoadErrorHandlingPolicy LOAD_ERROR_HANDLING_POLICY =
+            new TransientLoadErrorHandlingPolicy();
 
     private final String mUserAgent;
     private final Context mAppContext;
-    private OkHttpDataSource.Factory mHttpDataSourceFactory;
-    private OkHttpDataSource.Factory mHttpDataSourceFactoryNoProxy;
     private OkHttpClient mOkClient = null;
+    private OkHttpClient mProxyClient = null;
     private Cache mCache;
 
     @SuppressLint("UnsafeOptInUsageError")
@@ -83,8 +91,7 @@ public final class ExoMediaSourceHelper {
 
     public void setOkClient(OkHttpClient client) {
         mOkClient = client;
-        mHttpDataSourceFactory = null;
-        mHttpDataSourceFactoryNoProxy = null;
+        mProxyClient = null;
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -113,32 +120,33 @@ public final class ExoMediaSourceHelper {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
         int contentType = inferContentType(uri);
-        DataSource.Factory factory;
-        if (isCache) {
-            factory = getCacheDataSourceFactory();
-        } else {
-            factory = getDataSourceFactory();
-        }
-        if (mHttpDataSourceFactory != null) {
-            setHeaders(headers);
-        }
+        DataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
+        DataSource.Factory defaultFactory = getDataSourceFactory(httpFactory);
+        DataSource.Factory factory = isCache
+                ? getCacheDataSourceFactory(defaultFactory) : defaultFactory;
         if (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
             MediaItem.Builder builder = new MediaItem.Builder().setUri(uri);
             builder.setMimeType(MimeTypes.APPLICATION_M3U8);
-            return new DefaultMediaSourceFactory(getDataSourceFactory(), getExtractorsFactory()).createMediaSource(getMediaItem(uri, errorCode));
+            return new DefaultMediaSourceFactory(defaultFactory, getExtractorsFactory())
+                    .setLoadErrorHandlingPolicy(LOAD_ERROR_HANDLING_POLICY)
+                    .createMediaSource(getMediaItem(uri, errorCode));
         }
         switch (contentType) {
             case C.TYPE_DASH:
-                return new DashMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
+                return new DashMediaSource.Factory(factory)
+                        .setLoadErrorHandlingPolicy(LOAD_ERROR_HANDLING_POLICY)
+                        .createMediaSource(MediaItem.fromUri(contentUri));
             case C.TYPE_HLS:
-                return new HlsMediaSource.Factory(mHttpDataSourceFactory)
+                return new HlsMediaSource.Factory(httpFactory)
                         .setAllowChunklessPreparation(true)
                         .setExtractorFactory(new MyHlsExtractorFactory())
+                        .setLoadErrorHandlingPolicy(LOAD_ERROR_HANDLING_POLICY)
                         .createMediaSource(MediaItem.fromUri(contentUri));
-            //return new HlsMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
             default:
             case C.TYPE_OTHER:
-                return new ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
+                return new ProgressiveMediaSource.Factory(factory)
+                        .setLoadErrorHandlingPolicy(LOAD_ERROR_HANDLING_POLICY)
+                        .createMediaSource(MediaItem.fromUri(contentUri));
         }
     }
 
@@ -155,13 +163,13 @@ public final class ExoMediaSourceHelper {
     }
 
     @SuppressLint("UnsafeOptInUsageError")
-    private DataSource.Factory getCacheDataSourceFactory() {
+    private DataSource.Factory getCacheDataSourceFactory(DataSource.Factory upstreamFactory) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory())
+                .setUpstreamDataSourceFactory(upstreamFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -178,49 +186,38 @@ public final class ExoMediaSourceHelper {
      *
      * @return A new DataSource factory.
      */
-    private DataSource.Factory getDataSourceFactory() {
-        return new DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory());
+    private DataSource.Factory getDataSourceFactory(DataSource.Factory httpFactory) {
+        return new DefaultDataSource.Factory(mAppContext, httpFactory);
     }
 
     /**
-     * Returns a new HttpDataSource factory.
-     *
-     * @return A new HttpDataSource factory.
+     * Returns a fresh per-request HttpDataSource factory so headers from one source cannot leak into another.
      */
     @SuppressLint("UnsafeOptInUsageError")
-    private DataSource.Factory getHttpDataSourceFactory() {
-        if (mHttpDataSourceFactory == null) {
-            mHttpDataSourceFactory = new OkHttpDataSource.Factory(mOkClient)
-                    .setUserAgent(mUserAgent)/*
-                    .setAllowCrossProtocolRedirects(true)*/;
-            mHttpDataSourceFactoryNoProxy = mHttpDataSourceFactory;
-        }
-        return mHttpDataSourceFactory;
-    }
-
-    @SuppressLint("UnsafeOptInUsageError")
-    private void setHeaders(Map<String, String> headers) {
-        if (headers != null && headers.size() > 0) {
-            //如果发现用户通过header传递了UA，则强行将HttpDataSourceFactory里面的userAgent字段替换成用户的
-            if (headers.containsKey("User-Agent")) {
-                String value = headers.remove("User-Agent");
-                if (!TextUtils.isEmpty(value)) {
-                    try {
-                        Field userAgentField = mHttpDataSourceFactory.getClass().getDeclaredField("userAgent");
-                        userAgentField.setAccessible(true);
-                        userAgentField.set(mHttpDataSourceFactory, value.trim());
-                    } catch (Exception e) {
-                        //ignore
-                    }
+    private DataSource.Factory createHttpDataSourceFactory(Map<String, String> headers) {
+        OkHttpClient callClient = mProxyClient != null ? mProxyClient : mOkClient;
+        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(callClient);
+        String userAgent = mUserAgent;
+        Map<String, String> requestHeaders = null;
+        if (headers != null && !headers.isEmpty()) {
+            requestHeaders = new HashMap<>(headers.size());
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (key == null || value == null) continue;
+                String trimmed = value.trim();
+                if ("User-Agent".equalsIgnoreCase(key)) {
+                    if (!TextUtils.isEmpty(trimmed)) userAgent = trimmed;
+                    continue;
                 }
+                requestHeaders.put(key, trimmed);
             }
-            for (String k : headers.keySet()) {
-                String v = headers.get(k);
-                if (v != null)
-                    headers.put(k, v.trim());
-            }
-            mHttpDataSourceFactory.setDefaultRequestProperties(headers);
         }
+        factory.setUserAgent(userAgent);
+        if (requestHeaders != null && !requestHeaders.isEmpty()) {
+            factory.setDefaultRequestProperties(requestHeaders);
+        }
+        return factory;
     }
 
     public void setCache(Cache cache) {
@@ -229,10 +226,32 @@ public final class ExoMediaSourceHelper {
 
     public void setSocksProxy(String server, int port) {
         Proxy proxy = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress(server, port));
-        mHttpDataSourceFactory = new OkHttpDataSource.Factory(mOkClient.newBuilder().proxy(proxy).build())
-                .setUserAgent(mUserAgent);
+        mProxyClient = mOkClient.newBuilder().proxy(proxy).build();
     }
+
     public void clearSocksProxy() {
-        mHttpDataSourceFactory = mHttpDataSourceFactoryNoProxy;
+        mProxyClient = null;
+    }
+
+    private static final class TransientLoadErrorHandlingPolicy extends DefaultLoadErrorHandlingPolicy {
+        @Override
+        public long getRetryDelayMsFor(LoadErrorInfo loadErrorInfo) {
+            IOException exception = loadErrorInfo.exception;
+            if (exception instanceof HttpDataSource.InvalidResponseCodeException) {
+                int responseCode = ((HttpDataSource.InvalidResponseCodeException) exception).responseCode;
+                if (ExoRetryPolicy.isFatalHttpStatus(responseCode)) return C.TIME_UNSET;
+            }
+            if (exception instanceof ParserException || exception instanceof FileNotFoundException
+                    || exception instanceof HttpDataSource.CleartextNotPermittedException
+                    || DataSourceException.isCausedByPositionOutOfRange(exception)) {
+                return C.TIME_UNSET;
+            }
+            return ExoRetryPolicy.loadRetryDelayMs(loadErrorInfo.errorCount);
+        }
+
+        @Override
+        public int getMinimumLoadableRetryCount(int dataType) {
+            return ExoRetryPolicy.MAX_LOAD_RETRIES;
+        }
     }
 }

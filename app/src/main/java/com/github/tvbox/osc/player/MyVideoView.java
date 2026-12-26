@@ -21,6 +21,7 @@ import xyz.doikki.videoplayer.player.AndroidMediaPlayer;
 import xyz.doikki.videoplayer.player.VideoView;
 
 public class MyVideoView extends VideoView implements DrawHandler.Callback {
+    private static final long STABLE_PLAYBACK_MS = 30_000L;
     private DanmakuView danmuView;
     private Long recoveryPosition;
     private final ResumePoint resumePoint = new ResumePoint();
@@ -29,6 +30,8 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
     private boolean automatic;
     private Runnable refresh;
     private Runnable failed;
+    private Runnable stablePlaybackAction;
+    private long stablePlaybackSince = -1;
     private long lastStats;
     private final Runnable timeout = () -> {
         if (automatic) failRefresh();
@@ -40,6 +43,7 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
     public void configureVodPlayback(int threads, long budgetMillis, Long position) {
         hlsPrefetchThreads = threads;
         recoveryBudgetMillis = budgetMillis;
+        stablePlaybackSince = -1;
         resumePoint.bind(mProgressKey);
         recoveryPosition = resumePoint.target();
         if (recoveryPosition == null) recoveryPosition = position;
@@ -50,9 +54,14 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
         this.failed = failed;
     }
 
+    public void setStablePlaybackAction(Runnable action) {
+        this.stablePlaybackAction = action;
+    }
+
     public void clearResumePoint() {
         removeCallbacks(timeout);
         automatic = false;
+        stablePlaybackSince = -1;
         stall.reset();
         resumePoint.bind(null);
         recoveryPosition = null;
@@ -136,9 +145,19 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
                 automatic = false;
                 mMediaPlayer.setStallRefresh(false);
             }
+            if (valid && mCurrentPlayState != STATE_BUFFERING) {
+                if (stablePlaybackSince < 0) {
+                    stablePlaybackSince = now;
+                } else if (now - stablePlaybackSince >= STABLE_PLAYBACK_MS && stablePlaybackAction != null) {
+                    stablePlaybackSince = now;
+                    stablePlaybackAction.run();
+                }
+            } else {
+                stablePlaybackSince = -1;
+            }
             if (trigger && refresh != null) {
                 if (PlaybackLog.isEnabled()) PlaybackLog.info("stall tMs=" + now + " position=" + resumePoint.confirmed());
-                if (StallGuard.AUTO_REFRESH_ENABLED) {
+                if (StallGuard.VOD_AUTO_REFRESH_ENABLED) {
                     automatic = true;
                     postDelayed(timeout, 45_000);
                     refresh.run();
@@ -193,6 +212,7 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
         if (isInPlaybackState()) {
             resumePoint.seek(pos, SystemClock.elapsedRealtime());
             stall.interrupt();
+            stablePlaybackSince = -1;
         }
         super.seekTo(pos);
         if (haveDanmu()) danmuView.seekTo(pos);
@@ -238,6 +258,7 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
         removeCallbacks(poll);
         if (!automatic) removeCallbacks(timeout);
         stall.interrupt();
+        stablePlaybackSince = -1;
         capturePosition(SystemClock.elapsedRealtime());
         super.release();
         if (haveDanmu()) danmuView.release();

@@ -42,4 +42,9 @@ public class StallGuardTest {
         assertFalse(guard.sample(6500, 1000, false, true));
         for (int t = 7000; t < 12000; t += 500) assertFalse(guard.sample(t, t, true, true));
     }
+
+    @Test public void vodAutoRefreshIsIndependentFromLiveAutoRefresh() {
+        assertTrue(StallGuard.VOD_AUTO_REFRESH_ENABLED);
+        assertFalse(StallGuard.AUTO_REFRESH_ENABLED);
+    }
 }

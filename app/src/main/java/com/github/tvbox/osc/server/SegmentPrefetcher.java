@@ -31,6 +31,8 @@ import okhttp3.ResponseBody;
 public class SegmentPrefetcher {
     private static final int MAX_SINGLE_SEGMENT_BYTES = 24 * 1024 * 1024;
     private static final int IO_BUF_SIZE = 64 * 1024;
+    private static final int MAX_ATTEMPTS = 3;
+    private static final long[] RETRY_DELAYS_MS = {300, 800};
 
     private final String sid;
     private final int threads;
@@ -160,8 +162,9 @@ public class SegmentPrefetcher {
 
     private SlabPool.SlabBuffer fetchIntoSlabs(int index, boolean urgent) {
         String url = segmentUrls.get(index);
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             if (closed) return null;
+            if (attempt > 0 && !waitBeforeRetry(RETRY_DELAYS_MS[attempt - 1])) return null;
             Call call = null;
             try (SlabPool.BufferWriter writer = new SlabPool.BufferWriter(slabPool, MAX_SINGLE_SEGMENT_BYTES,
                     () -> acquireSlabForSegment(index, urgent))) {
@@ -173,7 +176,8 @@ public class SegmentPrefetcher {
                 try {
                     if (!resp.isSuccessful() || resp.body() == null) {
                         LOG.e("BufferProxy[" + sid + "] seg=" + index + " HTTP " + resp.code() + " url=" + url);
-                        continue;
+                        if (attempt + 1 < MAX_ATTEMPTS && isRetryableStatus(resp.code())) continue;
+                        return null;
                     }
                     ResponseBody body = resp.body();
                     long contentLength = body.contentLength();
@@ -201,6 +205,21 @@ public class SegmentPrefetcher {
             }
         }
         return null;
+    }
+
+    private static boolean isRetryableStatus(int code) {
+        return code >= 500 || code == 408 || code == 429;
+    }
+
+    private boolean waitBeforeRetry(long delayMs) {
+        if (closed) return false;
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return !closed;
     }
 
     private byte[] acquireSlabForSegment(int index, boolean urgent) throws InterruptedException {
