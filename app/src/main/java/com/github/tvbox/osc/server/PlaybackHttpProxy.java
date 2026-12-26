@@ -4,8 +4,11 @@ import com.github.tvbox.osc.util.AdSkipCoordinator;
 import com.github.tvbox.osc.util.OkGoHelper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,8 +19,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.net.ssl.SSLException;
 
 import fi.iki.elonen.NanoHTTPD;
 import okhttp3.Call;
@@ -34,6 +40,8 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
     private static final String[] CONDITIONAL_HEADERS = {"If-Range", "If-Match", "If-None-Match",
             "If-Modified-Since", "If-Unmodified-Since"};
     private static final int MAX_RESOURCES = 32768;
+    private static final long UPSTREAM_READ_TIMEOUT_SECONDS = 20;
+    private static final long DIRECT_RETRY_DELAY_MS = 300;
     private static PlaybackHttpProxy server;
     private final Map<String, Source> sources = new ConcurrentHashMap<>();
 
@@ -175,7 +183,9 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
             this.origin = origin;
             this.observer = observer;
             this.headers = headers == null ? Collections.emptyMap() : new HashMap<>(headers);
-            this.client = client.newBuilder().addNetworkInterceptor(chain -> {
+            this.client = client.newBuilder()
+                    .readTimeout(UPSTREAM_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .addNetworkInterceptor(chain -> {
                 Request request = chain.request();
                 if (sameOrigin(origin, request.url())) return chain.proceed(request);
                 Request.Builder sanitized = request.newBuilder();
@@ -349,8 +359,17 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
                 try {
                     upstream = call.execute();
                 } catch (IOException e) {
-                    if (hasBackup && !closed && !call.isCanceled() && !(e instanceof javax.net.ssl.SSLException)) return null;
-                    throw e;
+                    calls.remove(call);
+                    if (hasBackup && !closed && !call.isCanceled() && !(e instanceof SSLException)) return null;
+                    if (hasBackup || closed || call.isCanceled() || !isTransientUpstreamError(e)) throw e;
+                    sleepBeforeDirectRetry();
+                    call = client.newCall(out.build());
+                    calls.add(call);
+                    if (closed) {
+                        call.cancel();
+                        throw new IOException("Playback session expired");
+                    }
+                    upstream = call.execute();
                 }
                 int code = upstream.code();
                 if (hasBackup && (code == 404 || code == 408 || code == 410 || code == 429 || code >= 500)) return null;
@@ -412,6 +431,21 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
             if (origin.equals(requested)) observer.onPlaylist(raw, effective.toString());
             return newFixedLengthResponse(Response.Status.OK, "application/vnd.apple.mpegurl",
                     rewrite(raw, effective, registerPlaylist(raw, requested, effective)));
+        }
+
+        private static boolean isTransientUpstreamError(IOException error) {
+            if (error instanceof SSLException) return false;
+            return error instanceof SocketTimeoutException || error instanceof SocketException
+                    || error instanceof EOFException || error.getCause() instanceof EOFException;
+        }
+
+        private static void sleepBeforeDirectRetry() throws IOException {
+            try {
+                Thread.sleep(DIRECT_RETRY_DELAY_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Playback retry interrupted", e);
+            }
         }
 
         private synchronized PrefetchPlaylist registerPlaylist(String raw, HttpUrl requested, HttpUrl base) {

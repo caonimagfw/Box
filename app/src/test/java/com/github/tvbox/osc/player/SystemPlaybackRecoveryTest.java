@@ -36,4 +36,24 @@ public class SystemPlaybackRecoveryTest {
         recovery.reset();
         assertEquals(1_000L, recovery.schedule(46_000));
     }
+
+    @Test
+    public void stablePlaybackResetsAttemptsOnlyWhenRecoveryIsIdle() {
+        SystemPlaybackRecovery recovery = new SystemPlaybackRecovery();
+        assertEquals(1_000L, recovery.schedule(100));
+        assertTrue(recovery.begin(1_100));
+        recovery.resetAttempts();
+        assertEquals(1, recovery.attempts());
+        assertEquals(2_000L, recovery.schedule(2_000));
+        recovery.resetAttempts();
+        assertEquals(1, recovery.attempts());
+        recovery.recovered();
+        recovery.resetAttempts();
+        assertEquals(0, recovery.attempts());
+        assertEquals(1_000L, recovery.schedule(50_000));
+        assertTrue(recovery.begin(51_000));
+        recovery.stop();
+        recovery.resetAttempts();
+        assertEquals(1, recovery.attempts());
+    }
 }

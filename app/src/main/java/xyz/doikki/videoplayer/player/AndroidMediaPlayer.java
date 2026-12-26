@@ -17,6 +17,10 @@ import com.github.tvbox.osc.player.TrackInfoBean;
 import com.github.tvbox.osc.util.PlayerHelper;
 
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import xyz.doikki.videoplayer.util.PlayerUtils;
 /**
  * 封装系统的MediaPlayer，不推荐，系统的MediaPlayer兼容性较差，建议使用IjkPlayer或者ExoPlayer
@@ -34,6 +38,14 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     private boolean startedAudioOnly;
     private boolean unsupportedMedia;
     private boolean transientReadError;
+    private boolean surfaceAttached;
+    private boolean pendingStartForSurface;
+    private static final long RELEASE_WAIT_TIMEOUT_MS = 500;
+    private static final ExecutorService RELEASE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "system-media-release");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public boolean hasStartedPlayback() {
         return renderedVideo || startedAudioOnly;
@@ -156,6 +168,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         playbackSource.close();
         stop();
         resetPreparation();
+        surfaceAttached = false;
+        pendingStartForSurface = false;
         mMediaPlayer.reset();
         mMediaPlayer.setSurface(null);
         mMediaPlayer.setDisplay(null);
@@ -171,8 +185,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     public void seekTo(long time) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                //使用这个api seekTo定位更加准确 支持android 8.0以上的设备 https://developer.android.com/reference/android/media/MediaPlayer#SEEK_CLOSEST
-                mMediaPlayer.seekTo(time, MediaPlayer.SEEK_CLOSEST);
+                // 续播与定位对齐前一个关键帧，避免 SEEK_CLOSEST 逐帧解码导致首帧黑屏与卡顿。
+                mMediaPlayer.seekTo(time, MediaPlayer.SEEK_PREVIOUS_SYNC);
             } else {
                 if (time > Integer.MAX_VALUE) {
                     preparation.cancel();
@@ -193,6 +207,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         playbackSource.close();
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
+        surfaceAttached = false;
+        pendingStartForSurface = false;
         if (mediaPlayer == null) return;
         if (PlaybackLog.isEnabled()) {
             logDebugMetricsSummary(mediaPlayer);
@@ -210,16 +226,21 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             // stop() 拒绝空闲或错误状态；仍需释放资源。
             // https://developer.android.com/reference/android/media/MediaPlayer#stop()
         }
-        new Thread() {
-            @Override
-            public void run() {
-                try {
-                    mediaPlayer.release();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
+        // Serialize release on one worker and wait briefly so the next player does not collide with
+        // a still-held TV hardware decoder; a stalled release continues asynchronously after the timeout.
+        Future<?> releaseTask = RELEASE_EXECUTOR.submit(() -> {
+            try {
+                mediaPlayer.release();
+            } catch (Exception e) {
+                e.printStackTrace();
             }
-        }.start();
+        });
+        try {
+            releaseTask.get(RELEASE_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -239,20 +260,39 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void setSurface(Surface surface) {
+        MediaPlayer player = mMediaPlayer;
+        if (player == null) return;
         try {
-            mMediaPlayer.setSurface(surface);
+            player.setSurface(surface);
         } catch (Exception e) {
+            if (surface == null) return;
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            return;
         }
+        surfaceAttached = surface != null && surface.isValid();
+        maybeStartAfterSurface(player);
     }
 
     @Override
     public void setDisplay(SurfaceHolder holder) {
+        MediaPlayer player = mMediaPlayer;
+        if (player == null) return;
         try {
-            mMediaPlayer.setDisplay(holder);
+            player.setDisplay(holder);
         } catch (Exception e) {
+            if (holder == null) return;
             mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            return;
         }
+        Surface surface = holder == null ? null : holder.getSurface();
+        surfaceAttached = surface != null && surface.isValid();
+        maybeStartAfterSurface(player);
+    }
+
+    private void maybeStartAfterSurface(MediaPlayer player) {
+        if (!pendingStartForSurface || !surfaceAttached || player != mMediaPlayer) return;
+        pendingStartForSurface = false;
+        startPrepared(player);
     }
 
     @Override
@@ -305,6 +345,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     public boolean onError(MediaPlayer mp, int what, int extra) {
         if (mp != mMediaPlayer) return true;
         preparation.cancel();
+        pendingStartForSurface = false;
         unsupportedMedia = what == MediaPlayer.MEDIA_ERROR_UNSUPPORTED || extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED
                 || what == MediaPlayer.MEDIA_ERROR_MALFORMED || extra == MediaPlayer.MEDIA_ERROR_MALFORMED;
         transientReadError = what == MediaPlayer.MEDIA_ERROR_IO || extra == MediaPlayer.MEDIA_ERROR_IO
@@ -421,6 +462,12 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     }
 
     private void startPrepared(MediaPlayer mp) {
+        if (mp == null || mp != mMediaPlayer) return;
+        if (isVideo() && !surfaceAttached) {
+            pendingStartForSurface = true;
+            return;
+        }
+        pendingStartForSurface = false;
         try {
             mp.start();
         } catch (IllegalStateException e) {

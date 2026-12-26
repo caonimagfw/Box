@@ -71,6 +71,9 @@ public class OkGoHelper {
         builder.retryOnConnectionFailure(true);
         builder.followRedirects(true);
         builder.followSslRedirects(true);
+        builder.connectTimeout(10_000, TimeUnit.MILLISECONDS);
+        builder.readTimeout(20_000, TimeUnit.MILLISECONDS);
+        builder.writeTimeout(10_000, TimeUnit.MILLISECONDS);
 
 
         try {

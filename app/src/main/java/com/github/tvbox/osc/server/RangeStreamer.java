@@ -33,6 +33,8 @@ import okhttp3.Response;
 public class RangeStreamer {
     public static final int CHUNK_SIZE = 1024 * 1024; // 1 MB per concurrent Range chunk
     private static final int IO_BUF_SIZE = 64 * 1024;
+    private static final int MAX_CHUNK_ATTEMPTS = 3;
+    private static final long[] CHUNK_RETRY_DELAYS_MS = {300, 800};
     private static final Pattern RANGE_REQ_PATTERN = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)");
 
@@ -311,8 +313,9 @@ public class RangeStreamer {
         private SlabPool.SlabBuffer downloadChunk(long start, long end) throws IOException {
             final long expectedLength = end - start + 1L;
             IOException lastFailure = null;
-            for (int attempt = 0; attempt < 2; attempt++) {
+            for (int attempt = 0; attempt < MAX_CHUNK_ATTEMPTS; attempt++) {
                 if (streamClosed || closed) return null;
+                if (attempt > 0 && !waitBeforeRetry(CHUNK_RETRY_DELAYS_MS[attempt - 1])) return null;
                 List<byte[]> slabs = new ArrayList<>();
                 Response resp = null;
                 Call call = null;
@@ -378,6 +381,17 @@ public class RangeStreamer {
             }
             // Never report a failed chunk as end-of-stream; the player must see an error and retry.
             throw lastFailure != null ? lastFailure : new IOException("Chunk " + start + "-" + end + " failed");
+        }
+
+        private boolean waitBeforeRetry(long delayMs) {
+            if (streamClosed || closed) return false;
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            return !streamClosed && !closed;
         }
 
         private boolean advanceChunk() throws IOException {
