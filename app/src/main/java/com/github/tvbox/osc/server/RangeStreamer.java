@@ -3,9 +3,11 @@ package com.github.tvbox.osc.server;
 import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
+import com.github.tvbox.osc.util.PlaybackLog;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -17,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,6 +38,10 @@ public class RangeStreamer {
     private static final int IO_BUF_SIZE = 64 * 1024;
     private static final int MAX_CHUNK_ATTEMPTS = 3;
     private static final long[] CHUNK_RETRY_DELAYS_MS = {300, 800};
+    private static final long CHUNK_BUDGET_MS = 15_000;
+    private static final long SLAB_WAIT_MS = 30_000;
+    private static final int PASSTHROUGH_RETRIES = 1;
+    private static final long PASSTHROUGH_RETRY_DELAY_MS = 300;
     private static final Pattern RANGE_REQ_PATTERN = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)");
 
@@ -121,6 +128,7 @@ public class RangeStreamer {
     private final Map<String, String> headers;
     private final int threads;
     private final SlabPool slabPool;
+    private final OkHttpClient client;
     private volatile boolean probed = false;
     private volatile boolean rangeSupported = false;
     private volatile long totalLength = -1;
@@ -132,20 +140,33 @@ public class RangeStreamer {
     private final AtomicLong passthroughCount = new AtomicLong(0);
 
     public RangeStreamer(String sid, String url, Map<String, String> headers, int threads, SlabPool slabPool) {
+        this(sid, url, headers, threads, slabPool, null);
+    }
+
+    RangeStreamer(String sid, String url, Map<String, String> headers, int threads, SlabPool slabPool,
+                  OkHttpClient client) {
         this.sid = sid;
         this.url = url;
         this.headers = headers != null ? headers : Collections.emptyMap();
         this.threads = Math.max(1, threads);
         this.slabPool = slabPool;
+        this.client = client;
+    }
+
+    private OkHttpClient client() {
+        return client != null ? client : OkGoHelper.getDefaultClient();
     }
 
     public NanoHTTPD.Response serve(NanoHTTPD.IHTTPSession session) {
+        return serve(session.getHeaders().get("range"));
+    }
+
+    NanoHTTPD.Response serve(String rangeHeader) {
         if (closed) {
             return NanoHTTPD.newFixedLengthResponse(
                     NanoHTTPD.Response.Status.INTERNAL_ERROR, NanoHTTPD.MIME_PLAINTEXT, "Session closed");
         }
         probeIfNeeded();
-        String rangeHeader = session.getHeaders().get("range");
         if (!rangeSupported || totalLength <= 0) {
             passthroughCount.incrementAndGet();
             return passthrough(rangeHeader);
@@ -177,9 +198,8 @@ public class RangeStreamer {
         probed = true;
         Response resp = null;
         try {
-            OkHttpClient client = OkGoHelper.getDefaultClient();
             Request.Builder rb = buildBaseRequest(url).header("Range", "bytes=0-0");
-            resp = client.newCall(rb.build()).execute();
+            resp = client().newCall(rb.build()).execute();
             String ct = resp.header("Content-Type");
             if (ct != null && !ct.isEmpty()) {
                 contentType = ct;
@@ -199,38 +219,63 @@ public class RangeStreamer {
     }
 
     private NanoHTTPD.Response passthrough(String rangeHeader) {
-        try {
-            OkHttpClient client = OkGoHelper.getDefaultClient();
-            Request.Builder rb = buildBaseRequest(url);
-            if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                rb.header("Range", rangeHeader);
-            }
-            Response resp = client.newCall(rb.build()).execute();
-            if (!resp.isSuccessful() || resp.body() == null) {
-                int code = resp.code();
-                resp.close();
+        for (int attempt = 0; ; attempt++) {
+            try {
+                Request.Builder rb = buildBaseRequest(url);
+                if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                    rb.header("Range", rangeHeader);
+                }
+                Response resp = client().newCall(rb.build()).execute();
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    int code = resp.code();
+                    resp.close();
+                    if (attempt < PASSTHROUGH_RETRIES && isRetryableStatus(code)
+                            && sleepBeforeRetry(PASSTHROUGH_RETRY_DELAY_MS)) continue;
+                    return NanoHTTPD.newFixedLengthResponse(
+                            NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE, NanoHTTPD.MIME_PLAINTEXT, "Upstream HTTP " + code);
+                }
+                String ct = resp.header("Content-Type");
+                if (ct == null || ct.isEmpty()) ct = contentType;
+                long len = resp.body().contentLength();
+                NanoHTTPD.Response.Status st = resp.code() == 206
+                        ? NanoHTTPD.Response.Status.PARTIAL_CONTENT
+                        : NanoHTTPD.Response.Status.OK;
+                NanoHTTPD.Response out = len > 0
+                        ? NanoHTTPD.newFixedLengthResponse(st, ct, resp.body().byteStream(), len)
+                        : NanoHTTPD.newChunkedResponse(st, ct, resp.body().byteStream());
+                String cr = resp.header("Content-Range");
+                if (cr != null) out.addHeader("Content-Range", cr);
+                String ar = resp.header("Accept-Ranges");
+                if (ar != null) out.addHeader("Accept-Ranges", ar);
+                return out;
+            } catch (IOException e) {
+                if (attempt < PASSTHROUGH_RETRIES && isRetryableFailure(e)
+                        && sleepBeforeRetry(PASSTHROUGH_RETRY_DELAY_MS)) continue;
+                LOG.e("BufferProxy[" + sid + "] passthrough failed url=" + url + " err=" + e.getMessage());
                 return NanoHTTPD.newFixedLengthResponse(
-                        NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE, NanoHTTPD.MIME_PLAINTEXT, "Upstream HTTP " + code);
+                        NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE, NanoHTTPD.MIME_PLAINTEXT, "Bad Gateway");
             }
-            String ct = resp.header("Content-Type");
-            if (ct == null || ct.isEmpty()) ct = contentType;
-            long len = resp.body().contentLength();
-            NanoHTTPD.Response.Status st = resp.code() == 206
-                    ? NanoHTTPD.Response.Status.PARTIAL_CONTENT
-                    : NanoHTTPD.Response.Status.OK;
-            NanoHTTPD.Response out = len > 0
-                    ? NanoHTTPD.newFixedLengthResponse(st, ct, resp.body().byteStream(), len)
-                    : NanoHTTPD.newChunkedResponse(st, ct, resp.body().byteStream());
-            String cr = resp.header("Content-Range");
-            if (cr != null) out.addHeader("Content-Range", cr);
-            String ar = resp.header("Accept-Ranges");
-            if (ar != null) out.addHeader("Accept-Ranges", ar);
-            return out;
-        } catch (IOException e) {
-            LOG.e("BufferProxy[" + sid + "] passthrough failed url=" + url + " err=" + e.getMessage());
-            return NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE, NanoHTTPD.MIME_PLAINTEXT, "Bad Gateway");
         }
+    }
+
+    private boolean sleepBeforeRetry(long delayMs) {
+        if (closed) return false;
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return !closed;
+    }
+
+    private static boolean isRetryableStatus(int code) {
+        return code == 408 || code == 429 || code >= 500;
+    }
+
+    // A socket timeout already spent the full idle read timeout, so retrying only delays recovery.
+    private static boolean isRetryableFailure(Throwable error) {
+        return !(error instanceof SocketTimeoutException);
     }
 
     private Request.Builder buildBaseRequest(String targetUrl) {
@@ -312,75 +357,107 @@ public class RangeStreamer {
 
         private SlabPool.SlabBuffer downloadChunk(long start, long end) throws IOException {
             final long expectedLength = end - start + 1L;
+            long startedAt = System.nanoTime();
+            long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(CHUNK_BUDGET_MS);
             IOException lastFailure = null;
             for (int attempt = 0; attempt < MAX_CHUNK_ATTEMPTS; attempt++) {
                 if (streamClosed || closed) return null;
-                if (attempt > 0 && !waitBeforeRetry(CHUNK_RETRY_DELAYS_MS[attempt - 1])) return null;
+                if (attempt > 0) {
+                    long delayMs = CHUNK_RETRY_DELAYS_MS[attempt - 1];
+                    if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(delayMs)) break;
+                    if (!waitBeforeRetry(delayMs)) return null;
+                }
                 List<byte[]> slabs = new ArrayList<>();
                 Response resp = null;
                 Call call = null;
+                boolean retryable = true;
                 try {
-                    OkHttpClient client = OkGoHelper.getDefaultClient();
                     Request req = buildBaseRequest(url)
                             .header("Range", "bytes=" + start + "-" + end)
                             .build();
-                    call = client.newCall(req);
+                    call = client().newCall(req);
                     activeCalls.add(call);
                     if (streamClosed || closed) return null;
                     resp = call.execute();
-                    // A 200 means the upstream ignored Range and would stream the whole file into the pool.
                     if (resp.code() != 206 || resp.body() == null) {
+                        // A 200 means the upstream ignored Range and would stream the whole file into the pool.
                         lastFailure = new IOException("Unexpected HTTP " + resp.code());
-                        continue;
-                    }
-                    InputStream is = resp.body().byteStream();
-                    byte[] ioBuf = new byte[IO_BUF_SIZE];
-                    long total = 0;
-                    byte[] curSlab = null;
-                    int curOffset = 0;
-                    int read;
-                    while ((read = is.read(ioBuf)) != -1) {
-                        if (streamClosed || closed) {
-                            return null;
-                        }
-                        total += read;
-                        if (total > expectedLength) {
-                            throw new IOException("Upstream returned more than requested");
-                        }
-                        int srcPos = 0;
-                        while (srcPos < read) {
-                            if (curSlab == null || curOffset >= curSlab.length) {
-                                curSlab = slabPool.acquire(10000);
-                                if (curSlab == null) {
-                                    throw new IOException("SlabPool exhausted");
-                                }
-                                slabs.add(curSlab);
-                                curOffset = 0;
+                        retryable = isRetryableStatus(resp.code());
+                    } else {
+                        InputStream is = resp.body().byteStream();
+                        byte[] ioBuf = new byte[IO_BUF_SIZE];
+                        long total = 0;
+                        byte[] curSlab = null;
+                        int curOffset = 0;
+                        int read;
+                        while ((read = is.read(ioBuf)) != -1) {
+                            if (streamClosed || closed) {
+                                return null;
                             }
-                            int copy = Math.min(read - srcPos, curSlab.length - curOffset);
-                            System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
-                            curOffset += copy;
-                            srcPos += copy;
+                            total += read;
+                            if (total > expectedLength) {
+                                throw new IOException("Upstream returned more than requested");
+                            }
+                            int srcPos = 0;
+                            while (srcPos < read) {
+                                if (curSlab == null || curOffset >= curSlab.length) {
+                                    curSlab = acquireSlab();
+                                    if (curSlab == null) {
+                                        throw new IOException("SlabPool exhausted");
+                                    }
+                                    slabs.add(curSlab);
+                                    curOffset = 0;
+                                }
+                                int copy = Math.min(read - srcPos, curSlab.length - curOffset);
+                                System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
+                                curOffset += copy;
+                                srcPos += copy;
+                            }
                         }
+                        // The response advertises a fixed length, so a short chunk would corrupt everything after it.
+                        if (total != expectedLength) {
+                            throw new IOException("Short chunk " + total + "/" + expectedLength);
+                        }
+                        SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(slabPool, slabs, (int) total);
+                        slabs = null;
+                        return buffer;
                     }
-                    // The response advertises a fixed length, so a short chunk would corrupt everything after it.
-                    if (total != expectedLength) {
-                        throw new IOException("Short chunk " + total + "/" + expectedLength);
-                    }
-                    SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(slabPool, slabs, (int) total);
-                    slabs = null;
-                    return buffer;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    if (streamClosed || closed) return null;
+                    lastFailure = new IOException("Chunk " + start + "-" + end + " interrupted", e);
+                    retryable = false;
                 } catch (Throwable t) {
                     if (streamClosed || closed) return null;
                     lastFailure = new IOException("Chunk " + start + "-" + end + " failed: " + t.getMessage(), t);
+                    retryable = isRetryableFailure(t);
                 } finally {
                     if (slabs != null) slabPool.releaseAll(slabs);
                     if (call != null) activeCalls.remove(call);
                     if (resp != null) resp.close();
                 }
+                if (!retryable) break;
+            }
+            if (PlaybackLog.isEnabled()) {
+                PlaybackLog.info("tMs=" + System.nanoTime() + " event=range_chunk_failed chunk=" + start + "-" + end
+                        + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
             }
             // Never report a failed chunk as end-of-stream; the player must see an error and retry.
             throw lastFailure != null ? lastFailure : new IOException("Chunk " + start + "-" + end + " failed");
+        }
+
+        private byte[] acquireSlab() throws InterruptedException {
+            // Pool exhaustion is backpressure from concurrent prefetchers; wait for a release instead of failing the chunk.
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SLAB_WAIT_MS);
+            while (!streamClosed && !closed) {
+                byte[] slab = slabPool.tryAcquire();
+                if (slab != null) return slab;
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remainingMs <= 0) return null;
+                slab = slabPool.acquire(Math.min(1000, remainingMs));
+                if (slab != null) return slab;
+            }
+            return null;
         }
 
         private boolean waitBeforeRetry(long delayMs) {

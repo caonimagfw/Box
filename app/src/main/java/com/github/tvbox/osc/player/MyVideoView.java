@@ -21,7 +21,7 @@ import xyz.doikki.videoplayer.player.AndroidMediaPlayer;
 import xyz.doikki.videoplayer.player.VideoView;
 
 public class MyVideoView extends VideoView implements DrawHandler.Callback {
-    private static final long STABLE_PLAYBACK_MS = 30_000L;
+    private static final long STABLE_PLAYBACK_MS = 15_000L;
     private DanmakuView danmuView;
     private Long recoveryPosition;
     private final ResumePoint resumePoint = new ResumePoint();

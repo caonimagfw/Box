@@ -318,7 +318,7 @@ public class PlaybackHttpProxyTest {
         }
     }
 
-    @Test public void currentSegmentTakesOwnershipAfterCancellingSlowSpeculation() throws Exception {
+    @Test public void foregroundRequestJoinsSlowSpeculationInsteadOfCancellingIt() throws Exception {
         try (Fixture fixture = new Fixture()) {
             CountDownLatch release = new CountDownLatch(1);
             CountDownLatch cancelled = new CountDownLatch(1);
@@ -334,17 +334,58 @@ public class PlaybackHttpProxyTest {
                 if (upstreamAttempts.incrementAndGet() == 1) {
                     return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, TS_TYPE, gated(release, 0), TS.length);
                 }
-                assertEquals(0, cancelled.getCount());
                 return segment(TS);
             });
+            ExecutorService callers = Executors.newSingleThreadExecutor();
             try {
                 List<String> links = fixture.links(fixture.wrap("/playlist.m3u8", 1, -1));
                 assertArrayEquals(TS, fixture.get(links.get(0)));
                 fixture.awaitRequests("/next.ts", 1);
-                assertArrayEquals(TS, fixture.get(links.get(1)));
-                assertEquals(2, fixture.count("/next.ts"));
+                Future<byte[]> joined = callers.submit(() -> fixture.get(links.get(1)));
+                Thread.sleep(200);
+                assertEquals(1, fixture.count("/next.ts"));
+                assertEquals(1, cancelled.getCount());
+                release.countDown();
+                assertArrayEquals(TS, joined.get(3, TimeUnit.SECONDS));
+                assertEquals(1, fixture.count("/next.ts"));
+                assertEquals(1, upstreamAttempts.get());
             } finally {
                 release.countDown();
+                callers.shutdownNow();
+            }
+        }
+    }
+
+    @Test public void closingSessionWakesRetryBackoffPromptly() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            AtomicInteger attempts = new AtomicInteger();
+            fixture.upstreamClient = fixture.upstreamClient.newBuilder().addInterceptor(chain -> {
+                if (chain.request().url().encodedPath().equals("/slow.ts")) {
+                    attempts.incrementAndGet();
+                    throw new java.net.SocketException("Test disconnect before headers");
+                }
+                return chain.proceed(chain.request());
+            }).build();
+            fixture.routes.put("/slow.m3u8", request -> manifest(media("", "slow.ts")));
+            String url = fixture.links(fixture.wrap("/slow.m3u8", 1, -1)).get(0);
+            ExecutorService callers = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> status = callers.submit(() -> {
+                    try (Response response = fixture.execute(new Request.Builder().url(url))) {
+                        return response.code();
+                    }
+                });
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (attempts.get() < 3 && System.nanoTime() < until) Thread.sleep(5);
+                assertEquals(3, attempts.get());
+                long closedAt = System.nanoTime();
+                fixture.session.close();
+                int code = status.get(3, TimeUnit.SECONDS);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - closedAt);
+                assertTrue("close should wake the retry backoff, took " + elapsedMs + "ms", elapsedMs < 1_000);
+                assertEquals(502, code);
+            } finally {
+                callers.shutdownNow();
             }
         }
     }
