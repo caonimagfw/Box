@@ -41,6 +41,9 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
             "If-Modified-Since", "If-Unmodified-Since"};
     private static final int MAX_RESOURCES = 32768;
     private static final long UPSTREAM_READ_TIMEOUT_SECONDS = 20;
+    // Segment downloads fail only after this idle gap without bytes, so slow-but-steady segments can finish.
+    private static final long SEGMENT_IDLE_TIMEOUT_SECONDS = 10;
+    private static final long SEGMENT_CONNECT_TIMEOUT_SECONDS = 10;
     private static final long DIRECT_RETRY_DELAY_MS = 300;
     private static PlaybackHttpProxy server;
     private final Map<String, Source> sources = new ConcurrentHashMap<>();
@@ -197,7 +200,9 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
             if (hlsPrefetchThreads <= 0 || isDash(origin) || isLocalDash(origin) || hasConditionalHeader(this.headers)) {
                 prefetcher = null;
             } else {
-                OkHttpClient.Builder segmentBuilder = this.client.newBuilder().retryOnConnectionFailure(false);
+                OkHttpClient.Builder segmentBuilder = this.client.newBuilder().retryOnConnectionFailure(false)
+                        .connectTimeout(SEGMENT_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .readTimeout(SEGMENT_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 java.util.Iterator<okhttp3.Interceptor> interceptors = segmentBuilder.interceptors().iterator();
                 while (interceptors.hasNext()) {
                     if (interceptors.next() instanceof com.lzy.okgo.interceptor.HttpLoggingInterceptor) interceptors.remove();

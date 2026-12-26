@@ -23,12 +23,13 @@ import okhttp3.HttpUrl;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
+import com.github.tvbox.osc.util.PlaybackLog;
+
 final class PlaybackSegmentPrefetcher {
     private static final int MAX_PREFETCH_THREADS = 8;
     private static final int MAX_SEGMENT_BYTES = 24 * 1024 * 1024;
-    private static final long REQUEST_NANOS = TimeUnit.SECONDS.toNanos(15);
-    private static final long PREFETCH_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(60);
-    private static final long HANDOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(350);
+    private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(120);
+    private static final int TARGET_BUFFER_SECONDS = 24;
     private static final long[] RETRY_DELAYS_NANOS = {
             TimeUnit.MILLISECONDS.toNanos(200),
             TimeUnit.MILLISECONDS.toNanos(600),
@@ -59,8 +60,8 @@ final class PlaybackSegmentPrefetcher {
 
     private final class Job implements Runnable {
         final PrefetchPlaylist.Segment segment;
-        final boolean background;
-        final long deadline;
+        boolean background;
+        long deadline;
         boolean terminalFailure;
         boolean running;
         boolean cancelled;
@@ -149,8 +150,6 @@ final class PlaybackSegmentPrefetcher {
     Result serve(PrefetchPlaylist.Segment segment) throws IOException {
         long start = System.nanoTime();
         long deadline = requestDeadline(start);
-        long grace = start + PREFETCH_GRACE_NANOS;
-        long handoff = start + HANDOFF_NANOS;
         Job owner;
         synchronized (this) {
             if (closed || deadline - start <= 0) throw new IOException("Playback segment deadline expired");
@@ -169,22 +168,23 @@ final class PlaybackSegmentPrefetcher {
                 }
                 Job existing = jobs.get(segment);
                 if (existing == null) {
-                    if (joined != null && !joined.background) return busy();
                     if (joined != null && joined.terminalFailure) throw new IOException("Unrecoverable playback segment failure");
                     if (deadline - System.nanoTime() <= 0) throw new IOException("Playback segment deadline expired");
                     owner = new Job(segment, false, deadline);
                     jobs.put(segment, owner);
                     break;
                 }
+                if (existing.background) promote(existing, deadline);
                 joined = existing;
                 long now = System.nanoTime();
-                if (existing.background && (!existing.running || now - grace >= 0)) {
-                    cancel(existing);
-                    if (!existing.running) continue;
+                long wait = existing.deadline - now;
+                if (wait <= 0) {
+                    if (PlaybackLog.isEnabled()) {
+                        PlaybackLog.info("tMs=" + now + " event=hls_segment_busy index=" + segment.index
+                                + " background=" + existing.background);
+                    }
+                    return busy();
                 }
-                long until = existing.background && !existing.cancelled ? grace : handoff;
-                long wait = Math.min(until - now, deadline - now);
-                if (wait <= 0) return busy();
                 try {
                     TimeUnit.NANOSECONDS.timedWait(this, wait);
                 } catch (InterruptedException e) {
@@ -196,13 +196,22 @@ final class PlaybackSegmentPrefetcher {
         return openForeground(owner);
     }
 
+    private void promote(Job job, long deadline) {
+        job.background = false;
+        if (deadline > job.deadline) job.deadline = deadline;
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_promote index=" + job.segment.index
+                    + " running=" + job.running);
+        }
+    }
+
     private static Result busy() {
         return new Result(503, "Segment busy", new Headers.Builder().build(), 0, null, null);
     }
 
     private synchronized long requestDeadline(long start) {
-        if (recoveryDeadline == 0) return start + REQUEST_NANOS;
-        return start + Math.min(REQUEST_NANOS, recoveryDeadline - start);
+        if (recoveryDeadline == 0) return start + WAIT_NANOS;
+        return start + Math.min(WAIT_NANOS, recoveryDeadline - start);
     }
 
     private Result openForeground(Job job) throws IOException {
@@ -230,7 +239,8 @@ final class PlaybackSegmentPrefetcher {
                 long remaining = job.deadline - System.nanoTime();
                 if (closed || job.cancelled || remaining <= 0) throw new IOException("Playback segment cancelled or expired");
                 call = calls.create(job.segment.url);
-                call.timeout().timeout(remaining, TimeUnit.NANOSECONDS);
+                // Don't cap the whole call: OkHttp's call timeout also covers body streaming and would abort
+                // slow-but-steady segments; the client's idle read timeout fails stalled connections instead.
                 job.call = call;
             }
             try {
@@ -240,6 +250,10 @@ final class PlaybackSegmentPrefetcher {
                         || call.isCanceled() || job.deadline - System.nanoTime() <= 0) return response;
                 if (response.body() != null) response.close();
             } catch (IOException e) {
+                if (PlaybackLog.isEnabled() && e instanceof SocketTimeoutException) {
+                    PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_idle_timeout index="
+                            + job.segment.index + " error=" + e);
+                }
                 if (!retry || retries >= RETRY_DELAYS_NANOS.length || call.isCanceled() || !isTransient(e)) throw e;
             }
             waitBeforeRetry(job, RETRY_DELAYS_NANOS[retries]);
@@ -265,9 +279,9 @@ final class PlaybackSegmentPrefetcher {
     }
 
     private static boolean isTransient(IOException error) {
-        if (error instanceof SSLException) return false;
-        return error instanceof SocketTimeoutException || error instanceof SocketException
-                || error instanceof EOFException || error.getCause() instanceof EOFException;
+        if (error instanceof SSLException || error instanceof SocketTimeoutException) return false;
+        return error instanceof SocketException || error instanceof EOFException
+                || error.getCause() instanceof EOFException;
     }
 
     private void prefetch(Job job) {
@@ -433,13 +447,13 @@ final class PlaybackSegmentPrefetcher {
         }
     }
 
-    private int window() {
+    private int prefetchDepth() {
         PrefetchPlaylist.Segment current = activePlaylist.segments.get(currentIndex);
         double consumption = averageConsumption > 0 ? Math.min(current.seconds, averageConsumption) : current.seconds;
         double estimatedDownload = averageBytesPerSecond > 0 ? averageSegmentBytes / averageBytesPerSecond : 0;
-        int desired = estimatedDownload > 0 ? (int) Math.ceil(1 + estimatedDownload / Math.max(0.25, consumption))
-                : (int) Math.ceil(8 / Math.max(1, current.seconds));
-        desired = Math.max(2, desired);
+        int target = (int) Math.ceil(TARGET_BUFFER_SECONDS / Math.max(1, current.seconds));
+        int needed = estimatedDownload > 0 ? (int) Math.ceil(1 + estimatedDownload / Math.max(0.25, consumption)) : 0;
+        int desired = Math.max(2, Math.max(target, needed));
         int spare = pool.getMaxSlabs() - pool.getInUseCount();
         int expectedSlabs = averageSegmentBytes > 0 ? (int) Math.ceil(averageSegmentBytes / pool.getSlabSize()) : 4;
         return Math.min(threads, Math.min(desired, Math.max(0, spare / Math.max(1, expectedSlabs))));
@@ -447,7 +461,7 @@ final class PlaybackSegmentPrefetcher {
 
     private synchronized void schedule(PrefetchPlaylist.Segment segment) {
         if (closed || segment.playlist.retired || segment.playlist != activePlaylist || segment.index != currentIndex) return;
-        int end = Math.min(activePlaylist.segments.size() - 1, currentIndex + window());
+        int end = Math.min(activePlaylist.segments.size() - 1, currentIndex + prefetchDepth());
         for (int index = currentIndex + 1; index <= end; index++) {
             PrefetchPlaylist.Segment next = activePlaylist.segments.get(index);
             if (next.skipPrefetch || jobs.containsKey(next) || cache.containsKey(next)) continue;
@@ -461,7 +475,7 @@ final class PlaybackSegmentPrefetcher {
     }
 
     private void trimWindow() {
-        int end = currentIndex + threads;
+        int end = currentIndex + prefetchDepth();
         for (Job job : new ArrayList<>(jobs.values())) {
             if (job.background && (job.segment.playlist != activePlaylist
                     || job.segment.index < currentIndex || job.segment.index > end)) cancel(job);
@@ -477,13 +491,18 @@ final class PlaybackSegmentPrefetcher {
         }
     }
 
-    private void cancel(Job job) {
+    private synchronized void cancel(Job job) {
         job.cancelled = true;
         if (job.call != null) job.call.cancel();
         if (!job.running) {
             executor.remove(job);
             jobs.remove(job.segment);
         }
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_cancel index=" + job.segment.index
+                    + " running=" + job.running);
+        }
+        notifyAll();
     }
 
     private synchronized void finish(Job job, Cached result, long elapsed) {
@@ -491,7 +510,7 @@ final class PlaybackSegmentPrefetcher {
         PrefetchPlaylist.Segment segment = job.segment;
         if (result != null) {
             if (!closed && !segment.playlist.retired && !job.cancelled && segment.playlist == activePlaylist
-                    && segment.index >= currentIndex - 1 && segment.index <= currentIndex + threads) {
+                    && segment.index >= currentIndex - 1 && segment.index <= currentIndex + prefetchDepth()) {
                 Cached replaced = cache.put(segment, result);
                 if (replaced != null) replaced.data.release();
                 averageBytesPerSecond = smooth(averageBytesPerSecond, result.data.size() / Math.max(0.001, elapsed / 1e9));

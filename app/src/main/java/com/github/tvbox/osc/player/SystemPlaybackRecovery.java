@@ -2,7 +2,7 @@ package com.github.tvbox.osc.player;
 
 public final class SystemPlaybackRecovery {
     private static final long WINDOW_MS = 45_000;
-    private static final long[] RETRY_DELAYS_MS = {1_000, 2_000, 4_000};
+    private static final long[] RETRY_DELAYS_MS = {500, 1_000, 2_000};
 
     private long deadline;
     private int attempts;

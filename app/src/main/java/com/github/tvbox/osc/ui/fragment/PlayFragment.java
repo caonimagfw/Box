@@ -1238,7 +1238,7 @@ public class PlayFragment extends BaseLazyFragment {
     private long recoveryPosition;
     private Runnable recoveryRetry;
     private final Runnable recoveryTimeout = this::stopSystemRecovery;
-    private static final int MAX_ADDRESS_REUSE = 2;
+    private static final int MAX_ADDRESS_REUSE = 3;
     private boolean stallRefreshInPlace;
     private int addressReuseCount;
 
@@ -1288,6 +1288,11 @@ public class PlayFragment extends BaseLazyFragment {
         stopParse();
         initParseLoadFound();
         if (mVideoView != null) mVideoView.release();
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + android.os.SystemClock.elapsedRealtime()
+                    + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                    + " event=system_recovery_stop attempts=" + systemRecovery.attempts());
+        }
         setTip(getString(R.string.system_recovery_failed, systemRecovery.attempts()), false, true);
         mController.showPlaybackRecoveryActions();
     }
@@ -1312,6 +1317,11 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         if (reuseAddress) addressReuseCount++;
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + now + " view=" + System.identityHashCode(mVideoView) + " session=" + playbackSession
+                    + " event=system_recovery_schedule delayMs=" + delay + " reuseAddress=" + reuseAddress
+                    + " attempt=" + systemRecovery.attempts());
+        }
         cancelRecoveryTasks();
         stopParse();
         mVideoView.release();
