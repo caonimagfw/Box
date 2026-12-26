@@ -190,6 +190,9 @@ public class RangeStreamer {
         if (isPartial) {
             resp.addHeader("Content-Range", "bytes " + reqRange.start + "-" + reqRange.end + "/" + totalLength);
         }
+        // NanoHTTPD 2.3.1 keeps a keep-alive connection open when the body stream throws, so the player would
+        // wait for the missing bytes until its own timeout; closing after the body ends surfaces the error at once.
+        resp.closeConnection(true);
         return resp;
     }
 
@@ -247,6 +250,8 @@ public class RangeStreamer {
                 if (cr != null) out.addHeader("Content-Range", cr);
                 String ar = resp.header("Accept-Ranges");
                 if (ar != null) out.addHeader("Accept-Ranges", ar);
+                // Same as the concurrent path: close so an upstream read failure reaches the player as EOF.
+                out.closeConnection(true);
                 return out;
             } catch (IOException e) {
                 if (attempt < PASSTHROUGH_RETRIES && isRetryableFailure(e)
@@ -517,15 +522,21 @@ public class RangeStreamer {
         public int read(byte[] b, int off, int len) throws IOException {
             if (len == 0) return 0;
             while (!streamClosed && !closed) {
-                if (currentStream == null && !advanceChunk()) {
-                    return -1;
-                }
-                int n = currentStream.read(b, off, len);
-                if (n != -1) {
-                    return n;
-                }
-                if (!advanceChunk()) {
-                    return -1;
+                try {
+                    if (currentStream == null && !advanceChunk()) {
+                        return -1;
+                    }
+                    int n = currentStream.read(b, off, len);
+                    if (n != -1) {
+                        return n;
+                    }
+                    if (!advanceChunk()) {
+                        return -1;
+                    }
+                } catch (IOException e) {
+                    // NanoHTTPD skips closing the body stream when sending fails, so release the pool here.
+                    close();
+                    throw e;
                 }
             }
             return -1;

@@ -146,14 +146,14 @@ public class RangeStreamerTest {
                 fixture.chunkRequests.incrementAndGet();
                 return partial(0, BODY.length - 1, BODY.length, new ByteArrayInputStream(BODY));
             };
-            AtomicInteger failures = new AtomicInteger();
+            AtomicInteger attempts = new AtomicInteger();
             OkHttpClient upstreamClient = new OkHttpClient.Builder()
                     .connectTimeout(1, TimeUnit.SECONDS)
                     .readTimeout(1, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(false)
                     .addInterceptor(chain -> {
                         String range = chain.request().header("Range");
-                        if (range != null && !"bytes=0-0".equals(range) && failures.incrementAndGet() == 1) {
+                        if (range != null && !"bytes=0-0".equals(range) && attempts.getAndIncrement() == 0) {
                             throw new SocketException("Test disconnect before headers");
                         }
                         return chain.proceed(chain.request());
@@ -166,7 +166,7 @@ public class RangeStreamerTest {
                 assertEquals(206, response.code());
                 assertArrayEquals(BODY, response.body().bytes());
             }
-            assertEquals(1, failures.get());
+            assertEquals(2, attempts.get());
             assertEquals(1, fixture.chunkRequests.get());
         }
     }
@@ -176,14 +176,14 @@ public class RangeStreamerTest {
             // Upstream ignores Range, so the streamer falls back to a plain passthrough response.
             fixture.handler = session -> NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
                     "video/mp4", new ByteArrayInputStream(BODY), BODY.length);
-            AtomicInteger failures = new AtomicInteger();
+            AtomicInteger attempts = new AtomicInteger();
             OkHttpClient upstreamClient = new OkHttpClient.Builder()
                     .connectTimeout(1, TimeUnit.SECONDS)
                     .readTimeout(1, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(false)
                     .addInterceptor(chain -> {
                         String range = chain.request().header("Range");
-                        if (range != null && !"bytes=0-0".equals(range) && failures.incrementAndGet() == 1) {
+                        if (range != null && !"bytes=0-0".equals(range) && attempts.getAndIncrement() == 0) {
                             throw new SocketException("Test disconnect before headers");
                         }
                         return chain.proceed(chain.request());
@@ -196,7 +196,7 @@ public class RangeStreamerTest {
                 assertEquals(200, response.code());
                 assertArrayEquals(BODY, response.body().bytes());
             }
-            assertEquals(1, failures.get());
+            assertEquals(2, attempts.get());
         }
     }
 
