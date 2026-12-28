@@ -3,9 +3,11 @@ package com.github.tvbox.osc.server;
 import com.github.tvbox.osc.BuildConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
+import com.github.tvbox.osc.util.PlaybackLog;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +35,7 @@ public class SegmentPrefetcher {
     private static final int IO_BUF_SIZE = 64 * 1024;
     private static final int MAX_ATTEMPTS = 3;
     private static final long[] RETRY_DELAYS_MS = {300, 800};
+    private static final long SEGMENT_IDLE_TIMEOUT_SECONDS = 5;
 
     private final String sid;
     private final int threads;
@@ -40,6 +43,7 @@ public class SegmentPrefetcher {
     private final Map<String, String> headers;
     private final List<String> segmentUrls;
     private final ExecutorService executor;
+    private final OkHttpClient client;
 
     private final ConcurrentHashMap<Integer, SlabPool.SlabBuffer> cachedSegments = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, Future<SlabPool.SlabBuffer>> inflight = new ConcurrentHashMap<>();
@@ -54,12 +58,30 @@ public class SegmentPrefetcher {
 
     public SegmentPrefetcher(String sid, int threads, SlabPool slabPool,
                              Map<String, String> headers, List<String> segmentUrls) {
+        this(sid, threads, slabPool, headers, segmentUrls, null);
+    }
+
+    SegmentPrefetcher(String sid, int threads, SlabPool slabPool,
+                      Map<String, String> headers, List<String> segmentUrls, OkHttpClient client) {
         this.sid = sid;
-        this.threads = Math.max(1, threads);
+        this.threads = Math.min(8, Math.max(1, threads));
         this.slabPool = slabPool;
         this.headers = headers != null ? headers : Collections.emptyMap();
         this.segmentUrls = segmentUrls;
-        this.executor = Executors.newFixedThreadPool(this.threads);
+        OkHttpClient base = client != null ? client : OkGoHelper.getDefaultClient();
+        this.client = client != null ? client
+                : (base != null ? base.newBuilder().readTimeout(SEGMENT_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build() : null);
+        this.executor = Executors.newFixedThreadPool(this.threads, task -> {
+            Thread thread = new Thread(task, "buffer-hls-prefetch-" + sid);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private OkHttpClient client() {
+        if (client != null) return client;
+        OkHttpClient base = OkGoHelper.getDefaultClient();
+        return base != null ? base : new OkHttpClient();
     }
 
     public NanoHTTPD.Response serveSegment(int index) {
@@ -77,33 +99,29 @@ public class SegmentPrefetcher {
         }
         evictBefore(index - 1);
 
-        // Schedule prefetch for upcoming segments i+1 .. i+N.
-        int prefetchEnd = Math.min(segmentUrls.size() - 1, index + threads);
-        for (int next = index + 1; next <= prefetchEnd; next++) {
-            schedulePrefetch(next);
-        }
-
-        NanoHTTPD.Response cached = buildSlabResponse(cachedSegments.get(index));
+        SlabPool.SlabBuffer cached = cachedSegments.get(index);
         if (cached != null) {
-            cacheHits.incrementAndGet();
-            return cached;
+            NanoHTTPD.Response response = buildSlabResponse(cached);
+            if (response != null) {
+                cacheHits.incrementAndGet();
+                scheduleUpcoming(index);
+                return response;
+            }
+            cachedSegments.remove(index, cached);
         }
 
-        Future<SlabPool.SlabBuffer> future = inflight.get(index);
-        if (future != null) {
-            long waitStart = System.currentTimeMillis();
-            try {
-                SlabPool.SlabBuffer buf = future.get(20, TimeUnit.SECONDS);
-                recordWait(System.currentTimeMillis() - waitStart);
-                NanoHTTPD.Response prefetched = buildSlabResponse(buf);
-                if (prefetched != null) return prefetched;
-            } catch (Throwable t) {
-                recordWait(System.currentTimeMillis() - waitStart);
-                LOG.e("BufferProxy[" + sid + "] seg=" + index + " wait failed: " + t.getMessage());
+        Future<SlabPool.SlabBuffer> inflightTask = inflight.remove(index);
+        if (inflightTask != null) {
+            Call active = activeCalls.remove(index);
+            if (active != null) active.cancel();
+            inflightTask.cancel(true);
+            if (PlaybackLog.isEnabled()) {
+                PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_legacy_promote index=" + index);
             }
         }
 
-        // Urgent fetch for the currently requested segment; fallback to direct stream if pool is full or segment > 24MB.
+        // Fetch the requested segment on the request thread instead of waiting up to 20 seconds for
+        // a background prefetch that may be stuck behind other segments.
         long urgentStart = System.currentTimeMillis();
         SlabPool.SlabBuffer fetched = fetchIntoSlabs(index, true);
         recordWait(System.currentTimeMillis() - urgentStart);
@@ -113,11 +131,22 @@ public class SegmentPrefetcher {
                 old.release();
             }
             NanoHTTPD.Response buffered = buildSlabResponse(fetched);
-            if (buffered != null) return buffered;
+            if (buffered != null) {
+                scheduleUpcoming(index);
+                return buffered;
+            }
         }
 
         passthroughCount.incrementAndGet();
+        scheduleUpcoming(index);
         return passthroughStream(index);
+    }
+
+    private void scheduleUpcoming(int index) {
+        int prefetchEnd = Math.min(segmentUrls.size() - 1, index + threads);
+        for (int next = index + 1; next <= prefetchEnd; next++) {
+            schedulePrefetch(next);
+        }
     }
 
     private NanoHTTPD.Response buildSlabResponse(SlabPool.SlabBuffer buf) {
@@ -162,15 +191,15 @@ public class SegmentPrefetcher {
 
     private SlabPool.SlabBuffer fetchIntoSlabs(int index, boolean urgent) {
         String url = segmentUrls.get(index);
+        int idleRetries = 0;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             if (closed) return null;
-            if (attempt > 0 && !waitBeforeRetry(RETRY_DELAYS_MS[attempt - 1])) return null;
+            if (attempt > 0 && !waitBeforeRetry(RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)])) return null;
             Call call = null;
             try (SlabPool.BufferWriter writer = new SlabPool.BufferWriter(slabPool, MAX_SINGLE_SEGMENT_BYTES,
                     () -> acquireSlabForSegment(index, urgent))) {
-                OkHttpClient client = OkGoHelper.getDefaultClient();
                 Request req = buildRequest(url);
-                call = client.newCall(req);
+                call = client().newCall(req);
                 activeCalls.put(index, call);
                 Response resp = call.execute();
                 try {
@@ -198,6 +227,13 @@ public class SegmentPrefetcher {
                     LOG.e("BufferProxy[" + sid + "] seg=" + index + " attempt=" + (attempt + 1)
                             + " url=" + url + " err=" + t.getMessage());
                 }
+                if (t instanceof SocketTimeoutException) {
+                    if (idleRetries >= 1) return null;
+                    idleRetries++;
+                    if (PlaybackLog.isEnabled()) {
+                        PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_legacy_idle_retry index=" + index);
+                    }
+                }
             } finally {
                 if (call != null) {
                     activeCalls.remove(index, call);
@@ -223,25 +259,21 @@ public class SegmentPrefetcher {
     }
 
     private byte[] acquireSlabForSegment(int index, boolean urgent) throws InterruptedException {
-        byte[] slab = slabPool.tryAcquire();
-        if (slab != null) return slab;
-
         if (urgent) {
-            evictFarthestPrefetch(index);
-            slab = slabPool.tryAcquire();
+            byte[] slab = slabPool.tryAcquire(true);
             if (slab != null) return slab;
-            return slabPool.acquire(1500);
-        } else {
-            // Backpressure for background prefetchers: wait until player consumes and releases slabs.
-            return slabPool.acquire(15000);
+            evictFarthestPrefetch(index);
+            slab = slabPool.tryAcquire(true);
+            if (slab != null) return slab;
+            return slabPool.acquire(1000, true);
         }
+        return slabPool.tryAcquire(false);
     }
 
     private NanoHTTPD.Response passthroughStream(int index) {
         String url = segmentUrls.get(index);
         try {
-            OkHttpClient client = OkGoHelper.getDefaultClient();
-            Response resp = client.newCall(buildRequest(url)).execute();
+            Response resp = client().newCall(buildRequest(url)).execute();
             if (!resp.isSuccessful() || resp.body() == null) {
                 int code = resp.code();
                 resp.close();
@@ -328,6 +360,11 @@ public class SegmentPrefetcher {
     public void close() {
         if (closed) return;
         closed = true;
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_legacy_close threads=" + threads
+                    + " hits=" + cacheHits.get() + " waits=" + waitCount.get()
+                    + " waitMaxMs=" + maxWaitMs.get() + " passthrough=" + passthroughCount.get());
+        }
         if (BuildConfig.DEBUG) {
             try {
                 LOG.i("BufferProxy[" + sid + "] path=HLS_PREFETCH threads=" + threads

@@ -43,6 +43,7 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
     private static final long UPSTREAM_READ_TIMEOUT_SECONDS = 20;
     // Segment downloads fail only after this idle gap without bytes, so slow-but-steady segments can finish.
     private static final long SEGMENT_IDLE_TIMEOUT_SECONDS = 10;
+    private static final long SEGMENT_FOREGROUND_IDLE_TIMEOUT_SECONDS = 4;
     private static final long SEGMENT_CONNECT_TIMEOUT_SECONDS = 10;
     private static final long DIRECT_RETRY_DELAY_MS = 300;
     private static PlaybackHttpProxy server;
@@ -225,8 +226,11 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
                     return response;
                 });
                 OkHttpClient segmentClient = segmentBuilder.build();
+                OkHttpClient foregroundSegmentClient = segmentClient.newBuilder()
+                        .readTimeout(SEGMENT_FOREGROUND_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build();
                 prefetcher = new PlaybackSegmentPrefetcher(pool,
-                        url -> segmentClient.newCall(upstreamRequest(url, Method.GET, null).build()),
+                        (url, foreground) -> (foreground ? foregroundSegmentClient : segmentClient)
+                                .newCall(upstreamRequest(url, Method.GET, null).build()),
                         hlsPrefetchThreads, recoveryRemainingMillis);
             }
         }

@@ -42,6 +42,17 @@ public class SlabPoolTest {
     }
 
     @Test
+    public void testBackgroundStopsAtForegroundReserve() {
+        SlabPool pool = new SlabPool(4, 4, 2);
+        assertNotNull(pool.tryAcquire(false));
+        assertNotNull(pool.tryAcquire(false));
+        assertNull(pool.tryAcquire(false));
+        assertNotNull(pool.tryAcquire(true));
+        assertNotNull(pool.tryAcquire(true));
+        assertNull(pool.tryAcquire(true));
+    }
+
+    @Test
     public void testSlabBufferStreamAndRelease() throws Exception {
         SlabPool pool = new SlabPool(4, 4);
         byte[] s1 = pool.tryAcquire();

@@ -7,18 +7,21 @@ import com.github.tvbox.osc.util.PlaybackLog;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -39,7 +42,9 @@ public class RangeStreamer {
     private static final int MAX_CHUNK_ATTEMPTS = 3;
     private static final long[] CHUNK_RETRY_DELAYS_MS = {300, 800};
     private static final long CHUNK_BUDGET_MS = 15_000;
-    private static final long SLAB_WAIT_MS = 30_000;
+    private static final long SLAB_WAIT_MS = 1_000;
+    private static final long CHUNK_IDLE_TIMEOUT_SECONDS = 5;
+    private static final int MAX_CACHED_CHUNKS = 4;
     private static final int PASSTHROUGH_RETRIES = 1;
     private static final long PASSTHROUGH_RETRY_DELAY_MS = 300;
     private static final Pattern RANGE_REQ_PATTERN = Pattern.compile("bytes=(\\d*)-(\\d*)");
@@ -129,6 +134,14 @@ public class RangeStreamer {
     private final int threads;
     private final SlabPool slabPool;
     private final OkHttpClient client;
+    private final OkHttpClient requestClient;
+    private final ExecutorService executor;
+    private final Object chunkLock = new Object();
+    private final Map<Long, CachedChunk> chunkCache = new LinkedHashMap<>(8, 0.75f, true);
+    private final Map<Long, Future<CachedChunk>> inFlight = new HashMap<>();
+    private final Set<ConcurrentRangeInputStream> activeStreams =
+            Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<ConcurrentRangeInputStream, Boolean>());
+    private final Set<Call> activeCalls = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Call, Boolean>());
     private volatile boolean probed = false;
     private volatile boolean rangeSupported = false;
     private volatile long totalLength = -1;
@@ -138,6 +151,10 @@ public class RangeStreamer {
     private final AtomicLong totalWaitMs = new AtomicLong(0);
     private final AtomicLong maxWaitMs = new AtomicLong(0);
     private final AtomicLong passthroughCount = new AtomicLong(0);
+    private final AtomicLong cacheHits = new AtomicLong(0);
+    private final AtomicLong idleRetries = new AtomicLong(0);
+    private final AtomicLong slabFallbacks = new AtomicLong(0);
+    private final AtomicLong foregroundEvictions = new AtomicLong(0);
 
     public RangeStreamer(String sid, String url, Map<String, String> headers, int threads, SlabPool slabPool) {
         this(sid, url, headers, threads, slabPool, null);
@@ -148,13 +165,30 @@ public class RangeStreamer {
         this.sid = sid;
         this.url = url;
         this.headers = headers != null ? headers : Collections.emptyMap();
-        this.threads = Math.max(1, threads);
+        this.threads = Math.min(8, Math.max(1, threads));
         this.slabPool = slabPool;
         this.client = client;
+        OkHttpClient base = client != null ? client : OkGoHelper.getDefaultClient();
+        this.requestClient = client == null && base != null
+                ? base.newBuilder().readTimeout(CHUNK_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+                : null;
+        this.executor = Executors.newFixedThreadPool(this.threads, task -> {
+            Thread thread = new Thread(task, "range-streamer-" + sid);
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     private OkHttpClient client() {
-        return client != null ? client : OkGoHelper.getDefaultClient();
+        OkHttpClient configured = client;
+        if (configured != null) return configured;
+        OkHttpClient base = OkGoHelper.getDefaultClient();
+        return base != null ? base : new OkHttpClient();
+    }
+
+    private OkHttpClient chunkClient() {
+        if (client != null) return client;
+        return requestClient != null ? requestClient : client();
     }
 
     public NanoHTTPD.Response serve(NanoHTTPD.IHTTPSession session) {
@@ -180,6 +214,12 @@ public class RangeStreamer {
             return resp;
         }
 
+        if (!hasForegroundCapacity()) {
+            slabFallbacks.incrementAndGet();
+            passthroughCount.incrementAndGet();
+            return passthrough(rangeHeader);
+        }
+
         boolean isPartial = rangeHeader != null && !rangeHeader.trim().isEmpty();
         InputStream stream = new ConcurrentRangeInputStream(reqRange.start, reqRange.end);
         NanoHTTPD.Response.Status status = isPartial
@@ -196,28 +236,46 @@ public class RangeStreamer {
         return resp;
     }
 
-    private synchronized void probeIfNeeded() {
+    private boolean hasForegroundCapacity() {
+        long size = chunkSize();
+        long slabsPerChunk = (size + slabPool.getSlabSize() - 1L) / slabPool.getSlabSize();
+        long needed = slabsPerChunk * threads;
+        return slabPool.getForegroundAvailableCount() >= needed;
+    }
+
+    private long chunkSize() {
+        return Math.max(1L, Math.min((long) CHUNK_SIZE, totalLength > 0 ? totalLength : CHUNK_SIZE));
+    }
+
+    private void probeIfNeeded() {
         if (probed || closed) return;
-        probed = true;
-        Response resp = null;
-        try {
-            Request.Builder rb = buildBaseRequest(url).header("Range", "bytes=0-0");
-            resp = client().newCall(rb.build()).execute();
-            String ct = resp.header("Content-Type");
-            if (ct != null && !ct.isEmpty()) {
-                contentType = ct;
-            }
-            if (resp.code() == 206) {
-                long total = parseTotalLengthFromContentRange(resp.header("Content-Range"));
-                if (total > 0) {
-                    rangeSupported = true;
-                    totalLength = total;
+        synchronized (this) {
+            if (probed || closed) return;
+            probed = true;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Response resp = null;
+                try {
+                    Request.Builder rb = buildBaseRequest(url).header("Range", "bytes=0-0");
+                    resp = client().newCall(rb.build()).execute();
+                    String ct = resp.header("Content-Type");
+                    if (ct != null && !ct.isEmpty()) {
+                        contentType = ct;
+                    }
+                    if (resp.code() == 206) {
+                        long total = parseTotalLengthFromContentRange(resp.header("Content-Range"));
+                        if (total > 0) {
+                            rangeSupported = true;
+                            totalLength = total;
+                        }
+                    }
+                    return;
+                } catch (Throwable t) {
+                    LOG.e("BufferProxy[" + sid + "] range probe failed url=" + url + " err=" + t.getMessage());
+                    if (attempt == 0 && !closed) sleepBeforeRetry(PASSTHROUGH_RETRY_DELAY_MS);
+                } finally {
+                    if (resp != null) resp.close();
                 }
             }
-        } catch (Throwable t) {
-            LOG.e("BufferProxy[" + sid + "] range probe failed url=" + url + " err=" + t.getMessage());
-        } finally {
-            if (resp != null) resp.close();
         }
     }
 
@@ -278,9 +336,8 @@ public class RangeStreamer {
         return code == 408 || code == 429 || code >= 500;
     }
 
-    // A socket timeout already spent the full idle read timeout, so retrying only delays recovery.
     private static boolean isRetryableFailure(Throwable error) {
-        return !(error instanceof SocketTimeoutException);
+        return true;
     }
 
     private Request.Builder buildBaseRequest(String targetUrl) {
@@ -309,6 +366,25 @@ public class RangeStreamer {
     public void close() {
         if (closed) return;
         closed = true;
+        for (ConcurrentRangeInputStream stream : new ArrayList<>(activeStreams)) {
+            stream.close();
+        }
+        activeStreams.clear();
+        synchronized (chunkLock) {
+            for (CachedChunk chunk : chunkCache.values()) chunk.data.release();
+            chunkCache.clear();
+            inFlight.clear();
+        }
+        for (Call call : new ArrayList<>(activeCalls)) call.cancel();
+        executor.shutdownNow();
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=range_close sid=" + sid
+                    + " path=" + (rangeSupported ? "RANGE_CONCURRENT" : "PASSTHROUGH")
+                    + " threads=" + threads + " waits=" + chunkWaits.get() + " waitMaxMs=" + maxWaitMs.get()
+                    + " passthrough=" + passthroughCount.get() + " cacheHits=" + cacheHits.get()
+                    + " idleRetries=" + idleRetries.get() + " slabFallbacks=" + slabFallbacks.get()
+                    + " foregroundEvictions=" + foregroundEvictions.get());
+        }
         if (BuildConfig.DEBUG) {
             try {
                 String path = rangeSupported ? "RANGE_CONCURRENT" : "PASSTHROUGH";
@@ -323,178 +399,340 @@ public class RangeStreamer {
         }
     }
 
+    private static final class CachedChunk {
+        final SlabPool.SlabBuffer data;
+
+        CachedChunk(SlabPool.SlabBuffer data) {
+            this.data = data;
+        }
+    }
+
+    private void requestChunk(long index) {
+        if (closed) return;
+        long start = index * chunkSize();
+        long end = Math.min(totalLength - 1, start + chunkSize() - 1);
+        synchronized (chunkLock) {
+            if (closed || chunkCache.containsKey(index) || inFlight.containsKey(index)) return;
+            try {
+                Future<CachedChunk> future = executor.submit(new Callable<CachedChunk>() {
+                    @Override public CachedChunk call() throws Exception {
+                        return loadChunk(index, start, end);
+                    }
+                });
+                inFlight.put(index, future);
+            } catch (RuntimeException ignored) {
+                // Session is closing; the caller sees the closed flag.
+            }
+        }
+    }
+
+    private CachedChunk loadChunk(long index, long start, long end) throws IOException {
+        try {
+            SlabPool.SlabBuffer buf = downloadChunk(start, end);
+            if (buf == null) return null;
+            CachedChunk chunk = new CachedChunk(buf);
+            synchronized (chunkLock) {
+                if (closed) {
+                    buf.release();
+                    return null;
+                }
+                CachedChunk existing = chunkCache.get(index);
+                if (existing != null) {
+                    buf.release();
+                    return existing;
+                }
+                chunkCache.put(index, chunk);
+                trimChunkCacheLocked();
+            }
+            return chunk;
+        } finally {
+            synchronized (chunkLock) {
+                inFlight.remove(index);
+            }
+        }
+    }
+
+    private void trimChunkCacheLocked() {
+        while (chunkCache.size() > MAX_CACHED_CHUNKS) {
+            Iterator<Map.Entry<Long, CachedChunk>> iterator = chunkCache.entrySet().iterator();
+            if (!iterator.hasNext()) return;
+            Map.Entry<Long, CachedChunk> eldest = iterator.next();
+            iterator.remove();
+            eldest.getValue().data.release();
+        }
+    }
+
+    private boolean evictOldestChunk() {
+        synchronized (chunkLock) {
+            Iterator<Map.Entry<Long, CachedChunk>> iterator = chunkCache.entrySet().iterator();
+            if (!iterator.hasNext()) return false;
+            Map.Entry<Long, CachedChunk> eldest = iterator.next();
+            iterator.remove();
+            eldest.getValue().data.release();
+            return true;
+        }
+    }
+
+    private SlabPool.SlabBuffer downloadChunk(long start, long end) throws IOException {
+        final long expectedLength = end - start + 1L;
+        long startedAt = System.nanoTime();
+        long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(CHUNK_BUDGET_MS);
+        IOException lastFailure = null;
+        int idleRetryCount = 0;
+        for (int attempt = 0; attempt < MAX_CHUNK_ATTEMPTS; attempt++) {
+            if (closed) return null;
+            if (attempt > 0) {
+                long delayMs = CHUNK_RETRY_DELAYS_MS[Math.min(attempt - 1, CHUNK_RETRY_DELAYS_MS.length - 1)];
+                if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(delayMs)) break;
+                if (!sleepBeforeRetry(delayMs)) return null;
+            }
+            List<byte[]> slabs = new ArrayList<>();
+            Response resp = null;
+            Call call = null;
+            boolean retryable = true;
+            try {
+                Request req = buildBaseRequest(url)
+                        .header("Range", "bytes=" + start + "-" + end)
+                        .build();
+                call = chunkClient().newCall(req);
+                activeCalls.add(call);
+                if (closed) return null;
+                resp = call.execute();
+                if (resp.code() != 206 || resp.body() == null) {
+                    // A 200 means the upstream ignored Range and would stream the whole file into the pool.
+                    lastFailure = new IOException("Unexpected HTTP " + resp.code());
+                    retryable = isRetryableStatus(resp.code());
+                } else {
+                    InputStream is = resp.body().byteStream();
+                    byte[] ioBuf = new byte[IO_BUF_SIZE];
+                    long total = 0;
+                    byte[] curSlab = null;
+                    int curOffset = 0;
+                    int read;
+                    while ((read = is.read(ioBuf)) != -1) {
+                        if (closed) return null;
+                        total += read;
+                        if (total > expectedLength) {
+                            throw new IOException("Upstream returned more than requested");
+                        }
+                        int srcPos = 0;
+                        while (srcPos < read) {
+                            if (curSlab == null || curOffset >= curSlab.length) {
+                                curSlab = acquireSlab();
+                                if (curSlab == null) {
+                                    throw new IOException("SlabPool exhausted");
+                                }
+                                slabs.add(curSlab);
+                                curOffset = 0;
+                            }
+                            int copy = Math.min(read - srcPos, curSlab.length - curOffset);
+                            System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
+                            curOffset += copy;
+                            srcPos += copy;
+                        }
+                    }
+                    // The response advertises a fixed length, so a short chunk would corrupt everything after it.
+                    if (total != expectedLength) {
+                        throw new IOException("Short chunk " + total + "/" + expectedLength);
+                    }
+                    SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(slabPool, slabs, (int) total);
+                    slabs = null;
+                    return buffer;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (closed) return null;
+                lastFailure = new IOException("Chunk " + start + "-" + end + " interrupted", e);
+                retryable = false;
+            } catch (Throwable t) {
+                if (closed) return null;
+                lastFailure = new IOException("Chunk " + start + "-" + end + " failed: " + t.getMessage(), t);
+                retryable = isRetryableFailure(t);
+                if (t instanceof SocketTimeoutException) {
+                    if (idleRetryCount >= 1) {
+                        retryable = false;
+                    } else {
+                        idleRetryCount++;
+                        idleRetries.incrementAndGet();
+                        if (PlaybackLog.isEnabled()) {
+                            PlaybackLog.info("tMs=" + System.nanoTime() + " event=range_chunk_idle_retry chunk="
+                                    + start + "-" + end);
+                        }
+                    }
+                }
+            } finally {
+                if (slabs != null) slabPool.releaseAll(slabs);
+                if (call != null) activeCalls.remove(call);
+                if (resp != null) resp.close();
+            }
+            if (!retryable) break;
+        }
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=range_chunk_failed chunk=" + start + "-" + end
+                    + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
+        }
+        // Never report a failed chunk as end-of-stream; the player must see an error and retry.
+        throw lastFailure != null ? lastFailure : new IOException("Chunk " + start + "-" + end + " failed");
+    }
+
+    private byte[] acquireSlab() throws InterruptedException {
+        byte[] slab = slabPool.tryAcquire(true);
+        if (slab != null) return slab;
+        while (!closed && evictOldestChunk()) {
+            foregroundEvictions.incrementAndGet();
+            slab = slabPool.tryAcquire(true);
+            if (slab != null) return slab;
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SLAB_WAIT_MS);
+        while (!closed) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) return null;
+            slab = slabPool.acquire(Math.min(200, remainingMs), true);
+            if (slab != null) return slab;
+        }
+        return null;
+    }
+
+    private static void skipFully(InputStream in, long bytes) throws IOException {
+        while (bytes > 0) {
+            long skipped = in.skip(bytes);
+            if (skipped > 0) {
+                bytes -= skipped;
+                continue;
+            }
+            if (in.read() == -1) throw new IOException("Unexpected end of cached chunk");
+            bytes--;
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream in;
+        private long remaining;
+
+        BoundedInputStream(InputStream in, long length) {
+            this.in = in;
+            this.remaining = length;
+        }
+
+        @Override public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int value = in.read();
+            if (value >= 0) remaining--;
+            return value;
+        }
+
+        @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (remaining <= 0) return -1;
+            int read = in.read(bytes, offset, (int) Math.min(length, remaining));
+            if (read > 0) remaining -= read;
+            return read;
+        }
+
+        @Override public void close() throws IOException {
+            in.close();
+        }
+    }
+
     /**
-     * Sliding-window concurrent Range InputStream: keeps at most N chunks in SlabPool and
-     * releases each chunk immediately once consumed.
+     * Sliding-window concurrent Range InputStream over session-shared chunks and the shared executor.
      */
     private class ConcurrentRangeInputStream extends InputStream {
+        private final long rangeStart;
         private final long rangeEnd;
-        private final ExecutorService pool;
-        private final LinkedBlockingQueue<Future<SlabPool.SlabBuffer>> queue;
-        private long nextSubmitPos;
-        private SlabPool.SlabBuffer currentBuf = null;
+        private final long chunkSize;
+        private final long firstChunk;
+        private final long lastChunk;
+        private long nextPrefetchIndex;
+        private long currentChunkIndex;
+        private int windowSize = 1;
         private InputStream currentStream = null;
         private volatile boolean streamClosed = false;
-        private final Set<Call> activeCalls = Collections.newSetFromMap(new ConcurrentHashMap<Call, Boolean>());
 
         ConcurrentRangeInputStream(long start, long end) {
+            this.rangeStart = start;
             this.rangeEnd = end;
-            this.nextSubmitPos = start;
-            this.pool = Executors.newFixedThreadPool(threads);
-            this.queue = new LinkedBlockingQueue<>();
+            this.chunkSize = chunkSize();
+            this.firstChunk = start / chunkSize;
+            this.lastChunk = end / chunkSize;
+            this.currentChunkIndex = firstChunk - 1;
+            this.nextPrefetchIndex = firstChunk;
+            activeStreams.add(this);
             fillWindow();
         }
 
         private void fillWindow() {
-            while (!streamClosed && !closed && nextSubmitPos <= rangeEnd && queue.size() < threads) {
-                final long chunkStart = nextSubmitPos;
-                final long chunkEnd = Math.min(rangeEnd, chunkStart + CHUNK_SIZE - 1L);
-                nextSubmitPos = chunkEnd + 1L;
-                Future<SlabPool.SlabBuffer> future = pool.submit(new Callable<SlabPool.SlabBuffer>() {
-                    @Override
-                    public SlabPool.SlabBuffer call() throws Exception {
-                        return downloadChunk(chunkStart, chunkEnd);
-                    }
-                });
-                queue.offer(future);
+            if (streamClosed || closed) return;
+            long end = Math.min(lastChunk, currentChunkIndex + windowSize);
+            while (nextPrefetchIndex <= end) {
+                requestChunk(nextPrefetchIndex);
+                nextPrefetchIndex++;
             }
         }
 
-        private SlabPool.SlabBuffer downloadChunk(long start, long end) throws IOException {
-            final long expectedLength = end - start + 1L;
-            long startedAt = System.nanoTime();
-            long deadline = startedAt + TimeUnit.MILLISECONDS.toNanos(CHUNK_BUDGET_MS);
-            IOException lastFailure = null;
-            for (int attempt = 0; attempt < MAX_CHUNK_ATTEMPTS; attempt++) {
+        private CachedChunk awaitChunk(long index) throws IOException {
+            for (;;) {
                 if (streamClosed || closed) return null;
-                if (attempt > 0) {
-                    long delayMs = CHUNK_RETRY_DELAYS_MS[attempt - 1];
-                    if (deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(delayMs)) break;
-                    if (!waitBeforeRetry(delayMs)) return null;
-                }
-                List<byte[]> slabs = new ArrayList<>();
-                Response resp = null;
-                Call call = null;
-                boolean retryable = true;
-                try {
-                    Request req = buildBaseRequest(url)
-                            .header("Range", "bytes=" + start + "-" + end)
-                            .build();
-                    call = client().newCall(req);
-                    activeCalls.add(call);
-                    if (streamClosed || closed) return null;
-                    resp = call.execute();
-                    if (resp.code() != 206 || resp.body() == null) {
-                        // A 200 means the upstream ignored Range and would stream the whole file into the pool.
-                        lastFailure = new IOException("Unexpected HTTP " + resp.code());
-                        retryable = isRetryableStatus(resp.code());
-                    } else {
-                        InputStream is = resp.body().byteStream();
-                        byte[] ioBuf = new byte[IO_BUF_SIZE];
-                        long total = 0;
-                        byte[] curSlab = null;
-                        int curOffset = 0;
-                        int read;
-                        while ((read = is.read(ioBuf)) != -1) {
-                            if (streamClosed || closed) {
-                                return null;
-                            }
-                            total += read;
-                            if (total > expectedLength) {
-                                throw new IOException("Upstream returned more than requested");
-                            }
-                            int srcPos = 0;
-                            while (srcPos < read) {
-                                if (curSlab == null || curOffset >= curSlab.length) {
-                                    curSlab = acquireSlab();
-                                    if (curSlab == null) {
-                                        throw new IOException("SlabPool exhausted");
-                                    }
-                                    slabs.add(curSlab);
-                                    curOffset = 0;
-                                }
-                                int copy = Math.min(read - srcPos, curSlab.length - curOffset);
-                                System.arraycopy(ioBuf, srcPos, curSlab, curOffset, copy);
-                                curOffset += copy;
-                                srcPos += copy;
-                            }
-                        }
-                        // The response advertises a fixed length, so a short chunk would corrupt everything after it.
-                        if (total != expectedLength) {
-                            throw new IOException("Short chunk " + total + "/" + expectedLength);
-                        }
-                        SlabPool.SlabBuffer buffer = new SlabPool.SlabBuffer(slabPool, slabs, (int) total);
-                        slabs = null;
-                        return buffer;
+                Future<CachedChunk> future;
+                synchronized (chunkLock) {
+                    CachedChunk cached = chunkCache.get(index);
+                    if (cached != null) {
+                        cacheHits.incrementAndGet();
+                        return cached;
                     }
+                    future = inFlight.get(index);
+                    if (future == null) {
+                        requestChunk(index);
+                        future = inFlight.get(index);
+                    }
+                }
+                if (future == null) continue;
+                try {
+                    future.get();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    if (streamClosed || closed) return null;
-                    lastFailure = new IOException("Chunk " + start + "-" + end + " interrupted", e);
-                    retryable = false;
-                } catch (Throwable t) {
-                    if (streamClosed || closed) return null;
-                    lastFailure = new IOException("Chunk " + start + "-" + end + " failed: " + t.getMessage(), t);
-                    retryable = isRetryableFailure(t);
-                } finally {
-                    if (slabs != null) slabPool.releaseAll(slabs);
-                    if (call != null) activeCalls.remove(call);
-                    if (resp != null) resp.close();
+                    throw new InterruptedIOException("Chunk wait interrupted");
+                } catch (ExecutionException e) {
+                    throw new IOException("Failed reading concurrent chunk", e.getCause());
                 }
-                if (!retryable) break;
             }
-            if (PlaybackLog.isEnabled()) {
-                PlaybackLog.info("tMs=" + System.nanoTime() + " event=range_chunk_failed chunk=" + start + "-" + end
-                        + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
-            }
-            // Never report a failed chunk as end-of-stream; the player must see an error and retry.
-            throw lastFailure != null ? lastFailure : new IOException("Chunk " + start + "-" + end + " failed");
-        }
-
-        private byte[] acquireSlab() throws InterruptedException {
-            // Pool exhaustion is backpressure from concurrent prefetchers; wait for a release instead of failing the chunk.
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SLAB_WAIT_MS);
-            while (!streamClosed && !closed) {
-                byte[] slab = slabPool.tryAcquire();
-                if (slab != null) return slab;
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                if (remainingMs <= 0) return null;
-                slab = slabPool.acquire(Math.min(1000, remainingMs));
-                if (slab != null) return slab;
-            }
-            return null;
-        }
-
-        private boolean waitBeforeRetry(long delayMs) {
-            if (streamClosed || closed) return false;
-            try {
-                Thread.sleep(delayMs);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-            return !streamClosed && !closed;
         }
 
         private boolean advanceChunk() throws IOException {
             releaseCurrent();
             if (streamClosed || closed) return false;
             fillWindow();
-            Future<SlabPool.SlabBuffer> next = queue.poll();
-            if (next == null) return false;
-            fillWindow();
-            long waitStart = System.currentTimeMillis();
-            try {
-                SlabPool.SlabBuffer buf = next.get();
-                recordWait(System.currentTimeMillis() - waitStart);
-                if (buf == null || buf.size() <= 0) return false;
-                currentBuf = buf;
-                currentStream = buf.openStream();
-                return true;
-            } catch (Throwable t) {
-                recordWait(System.currentTimeMillis() - waitStart);
-                throw new IOException("Failed reading concurrent chunk", t);
+            long index = currentChunkIndex + 1;
+            if (index > lastChunk) return false;
+            CachedChunk chunk;
+            InputStream raw;
+            for (;;) {
+                chunk = awaitChunk(index);
+                if (chunk == null) return false;
+                raw = chunk.data.tryOpenStream();
+                if (raw != null) break;
+                synchronized (chunkLock) {
+                    if (chunkCache.get(index) == chunk) chunkCache.remove(index);
+                }
+                if (streamClosed || closed) return false;
             }
+            long chunkStart = index * chunkSize;
+            long sliceStart = Math.max(rangeStart, chunkStart);
+            long sliceEnd = Math.min(rangeEnd, chunkStart + chunkSize - 1);
+            try {
+                skipFully(raw, sliceStart - chunkStart);
+            } catch (IOException e) {
+                try {
+                    raw.close();
+                } catch (IOException ignored) {
+                }
+                throw e;
+            }
+            currentStream = new BoundedInputStream(raw, sliceEnd - sliceStart + 1);
+            currentChunkIndex = index;
+            if (windowSize < threads) windowSize = threads;
+            fillWindow();
+            return true;
         }
 
         private void releaseCurrent() {
@@ -504,10 +742,6 @@ public class RangeStreamer {
                 } catch (IOException ignored) {
                 }
                 currentStream = null;
-            }
-            if (currentBuf != null) {
-                currentBuf.release();
-                currentBuf = null;
             }
         }
 
@@ -534,7 +768,7 @@ public class RangeStreamer {
                         return -1;
                     }
                 } catch (IOException e) {
-                    // NanoHTTPD skips closing the body stream when sending fails, so release the pool here.
+                    // NanoHTTPD skips closing the body stream when sending fails, so release resources here.
                     close();
                     throw e;
                 }
@@ -547,22 +781,7 @@ public class RangeStreamer {
             if (streamClosed) return;
             streamClosed = true;
             releaseCurrent();
-            Future<SlabPool.SlabBuffer> f;
-            while ((f = queue.poll()) != null) {
-                if (f.isDone() && !f.isCancelled()) {
-                    try {
-                        SlabPool.SlabBuffer buf = f.get();
-                        if (buf != null) buf.release();
-                    } catch (Throwable ignored) {
-                    }
-                } else {
-                    f.cancel(true);
-                }
-            }
-            for (Call call : activeCalls) {
-                call.cancel();
-            }
-            pool.shutdownNow();
+            activeStreams.remove(this);
         }
     }
 }
