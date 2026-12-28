@@ -13,22 +13,29 @@ import java.util.List;
 public class SlabPool {
     public static final int SLAB_SIZE = 256 * 1024;
     public static final int DEFAULT_MAX_SLABS = 192; // 48 MB hard cap
+    public static final int DEFAULT_FOREGROUND_RESERVE_SLABS = 48; // 12 MB kept for the player path
 
     private final int slabSize;
     private final int maxSlabs;
+    private final int foregroundReserveSlabs;
     private final ArrayDeque<byte[]> freeSlabs = new ArrayDeque<>();
     private int allocatedCount = 0;
 
     public SlabPool() {
-        this(SLAB_SIZE, DEFAULT_MAX_SLABS);
+        this(SLAB_SIZE, DEFAULT_MAX_SLABS, DEFAULT_FOREGROUND_RESERVE_SLABS);
     }
 
     public SlabPool(int slabSize, int maxSlabs) {
+        this(slabSize, maxSlabs, Math.max(1, maxSlabs / 4));
+    }
+
+    public SlabPool(int slabSize, int maxSlabs, int foregroundReserveSlabs) {
         if (slabSize <= 0 || maxSlabs <= 0) {
             throw new IllegalArgumentException("slabSize and maxSlabs must be positive");
         }
         this.slabSize = slabSize;
         this.maxSlabs = maxSlabs;
+        this.foregroundReserveSlabs = Math.max(0, Math.min(foregroundReserveSlabs, maxSlabs));
     }
 
     public int getSlabSize() {
@@ -52,6 +59,13 @@ public class SlabPool {
     }
 
     public synchronized byte[] tryAcquire() {
+        return tryAcquire(true);
+    }
+
+    public synchronized byte[] tryAcquire(boolean foreground) {
+        if (!foreground && getAvailableSlabsLocked() <= foregroundReserveSlabs) {
+            return null;
+        }
         if (!freeSlabs.isEmpty()) {
             return freeSlabs.pollFirst();
         }
@@ -63,9 +77,13 @@ public class SlabPool {
     }
 
     public synchronized byte[] acquire(long timeoutMs) throws InterruptedException {
+        return acquire(timeoutMs, true);
+    }
+
+    public synchronized byte[] acquire(long timeoutMs, boolean foreground) throws InterruptedException {
         long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
         while (true) {
-            byte[] slab = tryAcquire();
+            byte[] slab = tryAcquire(foreground);
             if (slab != null) {
                 return slab;
             }
@@ -75,6 +93,18 @@ public class SlabPool {
             }
             wait(remaining);
         }
+    }
+
+    public synchronized int getForegroundAvailableCount() {
+        return getAvailableSlabsLocked();
+    }
+
+    public synchronized int getForegroundReserveSlabs() {
+        return foregroundReserveSlabs;
+    }
+
+    private int getAvailableSlabsLocked() {
+        return maxSlabs - (allocatedCount - freeSlabs.size());
     }
 
     public synchronized void release(byte[] slab) {

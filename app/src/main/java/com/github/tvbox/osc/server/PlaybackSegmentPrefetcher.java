@@ -37,7 +37,7 @@ final class PlaybackSegmentPrefetcher {
     };
 
     interface CallFactory {
-        Call create(HttpUrl url);
+        Call create(HttpUrl url, boolean foreground);
     }
 
     static final class Result {
@@ -125,6 +125,9 @@ final class PlaybackSegmentPrefetcher {
     private double averageConsumption;
     private double averageBytesPerSecond;
     private double averageSegmentBytes;
+    private long foregroundPreemptions;
+    private long idleRetryCount;
+    private long busyResponses;
 
     PlaybackSegmentPrefetcher(SlabPool pool, CallFactory calls, int threads, long recoveryRemainingMillis) {
         this.pool = pool;
@@ -167,6 +170,17 @@ final class PlaybackSegmentPrefetcher {
                     }
                 }
                 Job existing = jobs.get(segment);
+                if (existing != null && existing.background && !existing.running) {
+                    existing.cancelled = true;
+                    executor.remove(existing);
+                    jobs.remove(segment);
+                    foregroundPreemptions++;
+                    if (PlaybackLog.isEnabled()) {
+                        PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_promote_queued index="
+                                + segment.index);
+                    }
+                    existing = null;
+                }
                 if (existing == null) {
                     if (joined != null && joined.terminalFailure) throw new IOException("Unrecoverable playback segment failure");
                     if (deadline - System.nanoTime() <= 0) throw new IOException("Playback segment deadline expired");
@@ -174,11 +188,16 @@ final class PlaybackSegmentPrefetcher {
                     jobs.put(segment, owner);
                     break;
                 }
-                if (existing.background) promote(existing, deadline);
+                if (existing.background) {
+                    promote(existing, deadline);
+                    cancelCompetingBackground(segment);
+                    foregroundPreemptions++;
+                }
                 joined = existing;
                 long now = System.nanoTime();
                 long wait = existing.deadline - now;
                 if (wait <= 0) {
+                    busyResponses++;
                     if (PlaybackLog.isEnabled()) {
                         PlaybackLog.info("tMs=" + now + " event=hls_segment_busy index=" + segment.index
                                 + " background=" + existing.background);
@@ -202,6 +221,15 @@ final class PlaybackSegmentPrefetcher {
         if (PlaybackLog.isEnabled()) {
             PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_promote index=" + job.segment.index
                     + " running=" + job.running);
+        }
+    }
+
+    private void cancelCompetingBackground(PrefetchPlaylist.Segment requested) {
+        for (Job job : new ArrayList<>(jobs.values())) {
+            if (job.background && job.segment.playlist == requested.playlist
+                    && job.segment.index > requested.index) {
+                cancel(job);
+            }
         }
     }
 
@@ -233,12 +261,13 @@ final class PlaybackSegmentPrefetcher {
 
     private Response execute(Job job, boolean retry) throws IOException {
         int retries = 0;
+        int idleRetries = 0;
         for (;;) {
             Call call;
             synchronized (this) {
                 long remaining = job.deadline - System.nanoTime();
                 if (closed || job.cancelled || remaining <= 0) throw new IOException("Playback segment cancelled or expired");
-                call = calls.create(job.segment.url);
+                call = calls.create(job.segment.url, !job.background);
                 // Don't cap the whole call: OkHttp's call timeout also covers body streaming and would abort
                 // slow-but-steady segments; the client's idle read timeout fails stalled connections instead.
                 job.call = call;
@@ -253,6 +282,21 @@ final class PlaybackSegmentPrefetcher {
                 if (PlaybackLog.isEnabled() && e instanceof SocketTimeoutException) {
                     PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_idle_timeout index="
                             + job.segment.index + " error=" + e);
+                }
+                if (e instanceof SocketTimeoutException) {
+                    if (!retry || idleRetries >= 1 || call.isCanceled() || job.deadline - System.nanoTime() <= 0) {
+                        throw e;
+                    }
+                    idleRetries++;
+                    synchronized (this) {
+                        idleRetryCount++;
+                    }
+                    if (PlaybackLog.isEnabled()) {
+                        PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_segment_idle_retry index="
+                                + job.segment.index);
+                    }
+                    waitBeforeRetry(job, TimeUnit.MILLISECONDS.toNanos(100));
+                    continue;
                 }
                 if (!retry || retries >= RETRY_DELAYS_NANOS.length || call.isCanceled() || !isTransient(e)) throw e;
             }
@@ -327,11 +371,11 @@ final class PlaybackSegmentPrefetcher {
             return null;
         }
         return new SlabPool.BufferWriter(pool, MAX_SEGMENT_BYTES,
-                job.background ? pool::tryAcquire : () -> acquireForCurrent(job.segment));
+                job.background ? () -> pool.tryAcquire(false) : () -> acquireForCurrent(job.segment));
     }
 
     private synchronized byte[] acquireForCurrent(PrefetchPlaylist.Segment segment) {
-        byte[] slab = pool.tryAcquire();
+        byte[] slab = pool.tryAcquire(true);
         if (slab != null || closed || segment.playlist != activePlaylist || segment.index != currentIndex) return slab;
         PrefetchPlaylist.Segment farthest = null;
         for (PrefetchPlaylist.Segment candidate : cache.keySet()) {
@@ -339,7 +383,7 @@ final class PlaybackSegmentPrefetcher {
         }
         if (farthest != null) {
             cache.remove(farthest).data.release();
-            return pool.tryAcquire();
+            return pool.tryAcquire(true);
         }
         return null;
     }
@@ -447,22 +491,44 @@ final class PlaybackSegmentPrefetcher {
         }
     }
 
-    private int prefetchDepth() {
+    private int retentionDepth() {
         PrefetchPlaylist.Segment current = activePlaylist.segments.get(currentIndex);
         double consumption = averageConsumption > 0 ? Math.min(current.seconds, averageConsumption) : current.seconds;
         double estimatedDownload = averageBytesPerSecond > 0 ? averageSegmentBytes / averageBytesPerSecond : 0;
         int target = (int) Math.ceil(TARGET_BUFFER_SECONDS / Math.max(1, current.seconds));
         int needed = estimatedDownload > 0 ? (int) Math.ceil(1 + estimatedDownload / Math.max(0.25, consumption)) : 0;
         int desired = Math.max(2, Math.max(target, needed));
-        int spare = pool.getMaxSlabs() - pool.getInUseCount();
+        int spare = pool.getForegroundAvailableCount();
         int expectedSlabs = averageSegmentBytes > 0 ? (int) Math.ceil(averageSegmentBytes / pool.getSlabSize()) : 4;
         return Math.min(threads, Math.min(desired, Math.max(0, spare / Math.max(1, expectedSlabs))));
     }
 
+    private int backgroundLimit() {
+        if (threads <= 1 || activePlaylist == null || currentIndex < 0
+                || currentIndex >= activePlaylist.segments.size()) return 1;
+        if (averageSegmentBytes <= 0 || averageBytesPerSecond <= 0) return 1;
+        PrefetchPlaylist.Segment current = activePlaylist.segments.get(currentIndex);
+        double bitrate = averageSegmentBytes / Math.max(0.25, current.seconds);
+        if (bitrate <= 0) return 1;
+        double headroom = averageBytesPerSecond / bitrate;
+        if (headroom < 1.25) return 1;
+        int limit = 1 + (int) Math.floor((headroom - 1.0) * 2.0);
+        return Math.max(1, Math.min(threads, limit));
+    }
+
+    private int backgroundDepth() {
+        return Math.min(backgroundLimit(), retentionDepth());
+    }
+
     private synchronized void schedule(PrefetchPlaylist.Segment segment) {
         if (closed || segment.playlist.retired || segment.playlist != activePlaylist || segment.index != currentIndex) return;
-        int end = Math.min(activePlaylist.segments.size() - 1, currentIndex + prefetchDepth());
-        for (int index = currentIndex + 1; index <= end; index++) {
+        int limit = backgroundLimit();
+        int end = Math.min(activePlaylist.segments.size() - 1, currentIndex + retentionDepth());
+        int activeBackground = 0;
+        for (Job job : jobs.values()) {
+            if (job.background && job.segment.playlist == activePlaylist) activeBackground++;
+        }
+        for (int index = currentIndex + 1; index <= end && activeBackground < limit; index++) {
             PrefetchPlaylist.Segment next = activePlaylist.segments.get(index);
             if (next.skipPrefetch || jobs.containsKey(next) || cache.containsKey(next)) continue;
             long now = System.nanoTime();
@@ -471,20 +537,22 @@ final class PlaybackSegmentPrefetcher {
             Job job = new Job(next, true, deadline);
             jobs.put(next, job);
             executor.execute(job);
+            activeBackground++;
         }
     }
 
     private void trimWindow() {
-        int end = currentIndex + prefetchDepth();
+        int retentionEnd = currentIndex + retentionDepth();
+        int backgroundEnd = currentIndex + backgroundDepth();
         for (Job job : new ArrayList<>(jobs.values())) {
             if (job.background && (job.segment.playlist != activePlaylist
-                    || job.segment.index < currentIndex || job.segment.index > end)) cancel(job);
+                    || job.segment.index < currentIndex || job.segment.index > backgroundEnd)) cancel(job);
         }
         Iterator<Map.Entry<PrefetchPlaylist.Segment, Cached>> entries = cache.entrySet().iterator();
         while (entries.hasNext()) {
             Map.Entry<PrefetchPlaylist.Segment, Cached> entry = entries.next();
             PrefetchPlaylist.Segment segment = entry.getKey();
-            if (segment.playlist != activePlaylist || segment.index < currentIndex - 1 || segment.index > end) {
+            if (segment.playlist != activePlaylist || segment.index < currentIndex - 1 || segment.index > retentionEnd) {
                 entry.getValue().data.release();
                 entries.remove();
             }
@@ -510,7 +578,7 @@ final class PlaybackSegmentPrefetcher {
         PrefetchPlaylist.Segment segment = job.segment;
         if (result != null) {
             if (!closed && !segment.playlist.retired && !job.cancelled && segment.playlist == activePlaylist
-                    && segment.index >= currentIndex - 1 && segment.index <= currentIndex + prefetchDepth()) {
+                    && segment.index >= currentIndex - 1 && segment.index <= currentIndex + retentionDepth()) {
                 Cached replaced = cache.put(segment, result);
                 if (replaced != null) replaced.data.release();
                 averageBytesPerSecond = smooth(averageBytesPerSecond, result.data.size() / Math.max(0.001, elapsed / 1e9));
@@ -551,6 +619,11 @@ final class PlaybackSegmentPrefetcher {
         for (Job job : new ArrayList<>(jobs.values())) cancel(job);
         executor.shutdownNow();
         clearCache();
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("tMs=" + System.nanoTime() + " event=hls_prefetch_close threads=" + threads
+                    + " preemptions=" + foregroundPreemptions + " idleRetries=" + idleRetryCount
+                    + " busy=" + busyResponses);
+        }
     }
 
     private void clearCache() {

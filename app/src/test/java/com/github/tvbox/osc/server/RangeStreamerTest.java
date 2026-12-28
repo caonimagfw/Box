@@ -100,7 +100,7 @@ public class RangeStreamerTest {
         }
     }
 
-    @Test public void idleTimeoutFailsChunkWithoutRetrying() throws Exception {
+    @Test public void idleTimeoutRetriesOnceThenFails() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         try (Fixture fixture = new Fixture()) {
             fixture.handler = session -> {
@@ -131,8 +131,109 @@ public class RangeStreamerTest {
                 release.countDown();
             }
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+            assertEquals(2, fixture.chunkRequests.get());
+            assertTrue("stalled chunk should fail after one retry, took " + elapsedMs + "ms", elapsedMs < 3_000);
+        }
+    }
+
+    @Test public void idleTimeoutRetriesOnceThenSucceeds() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture fixture = new Fixture()) {
+            fixture.handler = session -> {
+                String range = session.getHeaders().get("range");
+                if ("bytes=0-0".equals(range)) {
+                    return partial(0, 0, BODY.length, new ByteArrayInputStream(BODY, 0, 1));
+                }
+                if (fixture.chunkRequests.incrementAndGet() == 1) {
+                    return partial(0, BODY.length - 1, BODY.length, stalled(release));
+                }
+                return partial(0, BODY.length - 1, BODY.length, new ByteArrayInputStream(BODY));
+            };
+            OkHttpClient upstreamClient = new OkHttpClient.Builder()
+                    .connectTimeout(1, TimeUnit.SECONDS)
+                    .readTimeout(200, TimeUnit.MILLISECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build();
+            fixture.streamer = new RangeStreamer("s1", fixture.upstreamUrl("/video.mp4"), null, 1,
+                    new SlabPool(4096, 128), upstreamClient);
+            try (okhttp3.Response response = PLAYER.newCall(new Request.Builder().url(fixture.localUrl())
+                    .header("Range", "bytes=0-" + (BODY.length - 1)).build()).execute()) {
+                assertEquals(206, response.code());
+                assertArrayEquals(BODY, response.body().bytes());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(2, fixture.chunkRequests.get());
+        }
+    }
+
+    @Test public void rangeRequestsReuseAlignedChunk() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.handler = session -> {
+                String range = session.getHeaders().get("range");
+                if ("bytes=0-0".equals(range)) {
+                    return partial(0, 0, BODY.length, new ByteArrayInputStream(BODY, 0, 1));
+                }
+                fixture.chunkRequests.incrementAndGet();
+                return partial(0, BODY.length - 1, BODY.length, new ByteArrayInputStream(BODY));
+            };
+            OkHttpClient upstreamClient = new OkHttpClient.Builder()
+                    .connectTimeout(1, TimeUnit.SECONDS)
+                    .readTimeout(1, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build();
+            fixture.streamer = new RangeStreamer("s1", fixture.upstreamUrl("/video.mp4"), null, 1,
+                    new SlabPool(4096, 128), upstreamClient);
+            try (okhttp3.Response full = PLAYER.newCall(new Request.Builder().url(fixture.localUrl())
+                    .header("Range", "bytes=0-" + (BODY.length - 1)).build()).execute()) {
+                assertArrayEquals(BODY, full.body().bytes());
+            }
+            try (okhttp3.Response slice = PLAYER.newCall(new Request.Builder().url(fixture.localUrl())
+                    .header("Range", "bytes=1000-1999").build()).execute()) {
+                assertEquals(206, slice.code());
+                byte[] expected = new byte[1000];
+                System.arraycopy(BODY, 1000, expected, 0, expected.length);
+                assertArrayEquals(expected, slice.body().bytes());
+            }
             assertEquals(1, fixture.chunkRequests.get());
-            assertTrue("stalled chunk should fail after the idle timeout, took " + elapsedMs + "ms", elapsedMs < 2_000);
+        }
+    }
+
+    @Test public void concurrentRangeRequestsShareOneChunkDownload() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture fixture = new Fixture()) {
+            fixture.handler = session -> {
+                String range = session.getHeaders().get("range");
+                if ("bytes=0-0".equals(range)) {
+                    return partial(0, 0, BODY.length, new ByteArrayInputStream(BODY, 0, 1));
+                }
+                fixture.chunkRequests.incrementAndGet();
+                return partial(0, BODY.length - 1, BODY.length, gatedBody(release));
+            };
+            OkHttpClient upstreamClient = new OkHttpClient.Builder()
+                    .connectTimeout(1, TimeUnit.SECONDS)
+                    .readTimeout(2, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build();
+            fixture.streamer = new RangeStreamer("s1", fixture.upstreamUrl("/video.mp4"), null, 2,
+                    new SlabPool(4096, 128), upstreamClient);
+            java.util.concurrent.ExecutorService callers = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                java.util.concurrent.Future<byte[]> first = callers.submit(
+                        () -> fetch(fixture, "bytes=0-" + (BODY.length - 1)));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (fixture.chunkRequests.get() < 1 && System.nanoTime() < until) Thread.sleep(5);
+                java.util.concurrent.Future<byte[]> second = callers.submit(
+                        () -> fetch(fixture, "bytes=0-" + (BODY.length - 1)));
+                Thread.sleep(100);
+                release.countDown();
+                assertArrayEquals(BODY, first.get(3, TimeUnit.SECONDS));
+                assertArrayEquals(BODY, second.get(3, TimeUnit.SECONDS));
+                assertEquals(1, fixture.chunkRequests.get());
+            } finally {
+                release.countDown();
+                callers.shutdownNow();
+            }
         }
     }
 
@@ -234,6 +335,82 @@ public class RangeStreamerTest {
                 }
                 int count = Math.min(Math.min(piece, length), data.length - pos);
                 System.arraycopy(data, pos, bytes, offset, count);
+                pos += count;
+                return count;
+            }
+        };
+    }
+
+    @Test public void closeReleasesInFlightChunkAndStream() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture fixture = new Fixture()) {
+            fixture.handler = session -> {
+                String range = session.getHeaders().get("range");
+                if ("bytes=0-0".equals(range)) {
+                    return partial(0, 0, BODY.length, new ByteArrayInputStream(BODY, 0, 1));
+                }
+                fixture.chunkRequests.incrementAndGet();
+                return partial(0, BODY.length - 1, BODY.length, gatedBody(release));
+            };
+            OkHttpClient upstreamClient = new OkHttpClient.Builder()
+                    .connectTimeout(1, TimeUnit.SECONDS)
+                    .readTimeout(2, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build();
+            SlabPool pool = new SlabPool(4096, 128);
+            fixture.streamer = new RangeStreamer("s1", fixture.upstreamUrl("/video.mp4"), null, 1, pool, upstreamClient);
+            java.util.concurrent.ExecutorService callers = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                java.util.concurrent.Future<?> request = callers.submit(() -> {
+                    try {
+                        fetch(fixture, "bytes=0-" + (BODY.length - 1));
+                    } catch (IOException ignored) {
+                    }
+                });
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (fixture.chunkRequests.get() < 1 && System.nanoTime() < until) Thread.sleep(5);
+                fixture.streamer.close();
+                release.countDown();
+                request.get(3, TimeUnit.SECONDS);
+                until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (pool.getInUseCount() > 0 && System.nanoTime() < until) Thread.sleep(10);
+                assertEquals(0, pool.getInUseCount());
+            } finally {
+                release.countDown();
+                callers.shutdownNow();
+            }
+        }
+    }
+
+    private static byte[] fetch(Fixture fixture, String range) throws IOException {
+        try (okhttp3.Response response = PLAYER.newCall(new Request.Builder().url(fixture.localUrl())
+                .header("Range", range).build()).execute()) {
+            return response.body().bytes();
+        }
+    }
+
+    private static InputStream gatedBody(CountDownLatch release) {
+        return new InputStream() {
+            private int pos;
+
+            @Override public int read() {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+            }
+
+            @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                if (length == 0) return 0;
+                if (pos >= BODY.length) return -1;
+                if (pos == 0) {
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("Test did not release chunk");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                }
+                int count = Math.min(length, BODY.length - pos);
+                System.arraycopy(BODY, pos, bytes, offset, count);
                 pos += count;
                 return count;
             }
