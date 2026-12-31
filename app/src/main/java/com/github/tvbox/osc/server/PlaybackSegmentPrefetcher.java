@@ -115,6 +115,7 @@ final class PlaybackSegmentPrefetcher {
     private final CallFactory calls;
     private final ThreadPoolExecutor executor;
     private final int threads;
+    private boolean validateSegments;
     private final Map<PrefetchPlaylist.Segment, Job> jobs = new HashMap<>();
     private final Map<PrefetchPlaylist.Segment, Cached> cache = new HashMap<>();
     private boolean closed;
@@ -144,6 +145,10 @@ final class PlaybackSegmentPrefetcher {
             recoveryDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(
                     Math.min(recoveryRemainingMillis, Integer.MAX_VALUE));
         }
+    }
+
+    synchronized void enableSegmentValidation() {
+        validateSegments = true;
     }
 
     synchronized void clearRecoveryDeadline() {
@@ -339,13 +344,22 @@ final class PlaybackSegmentPrefetcher {
             byte[] bytes = new byte[32 * 1024];
             long size = 0;
             TransportStreamCheck format = new TransportStreamCheck();
+            TsSegmentCheck check = validateSegments ? new TsSegmentCheck() : null;
             for (int read; (read = in.read(bytes)) != -1; ) {
                 if (!format.accept(bytes, 0, read)) {
                     job.segment.skipPrefetch = true;
                     return;
                 }
+                if (check != null && !check.accept(bytes, 0, read)) {
+                    bypassCache(job.segment);
+                    return;
+                }
                 if (!writer.append(bytes, 0, read)) return;
                 size += read;
+            }
+            if (check != null && !check.endsOnPacketBoundary()) {
+                bypassCache(job.segment);
+                return;
             }
             if (format.confirmed() && (body.contentLength() < 0 || body.contentLength() == size)) {
                 cached = new Cached(response.message(), response.headers(), writer.finish());
@@ -356,6 +370,13 @@ final class PlaybackSegmentPrefetcher {
             Thread.currentThread().interrupt();
         } finally {
             finish(job, cached, System.nanoTime() - start);
+        }
+    }
+
+    private static void bypassCache(PrefetchPlaylist.Segment segment) {
+        segment.skipPrefetch = true;
+        if (PlaybackLog.isEnabled()) {
+            PlaybackLog.info("event=system_ts_cache_bypass index=" + segment.index);
         }
     }
 
@@ -401,6 +422,7 @@ final class PlaybackSegmentPrefetcher {
         private final long start = System.nanoTime();
         private final TransportStreamCheck format = new TransportStreamCheck();
         private SlabPool.BufferWriter writer;
+        private final TsSegmentCheck check;
         private boolean streamConfirmed;
         private boolean compatible;
         private long count;
@@ -410,6 +432,7 @@ final class PlaybackSegmentPrefetcher {
             this.job = job;
             this.response = response;
             this.writer = writer;
+            this.check = validateSegments && writer != null ? new TsSegmentCheck() : null;
             this.expected = response.body().contentLength();
             this.upstream = response.body().byteStream();
             this.compatible = response.code() == 200 && hasTransportStreamType(response);
@@ -437,6 +460,11 @@ final class PlaybackSegmentPrefetcher {
                         streamConfirmed = compatible && format.confirmed();
                         if (streamConfirmed) schedule(job.segment);
                     }
+                    // Once bytes have reached the player, only abandon the cache copy, never splice a retry.
+                    if (writer != null && check != null && !check.accept(bytes, offset, read)) {
+                        bypassCache(job.segment);
+                        discardWriter();
+                    }
                     if (writer != null && !writer.append(bytes, offset, read)) discardWriter();
                 }
                 if (read < 0 || count == expected) complete(true);
@@ -460,6 +488,10 @@ final class PlaybackSegmentPrefetcher {
         private void complete(boolean consumed) {
             if (done) return;
             done = true;
+            if (consumed && writer != null && check != null && !check.endsOnPacketBoundary()) {
+                bypassCache(job.segment);
+                discardWriter();
+            }
             Cached cached = consumed && streamConfirmed && writer != null
                     ? new Cached(response.message(), response.headers(), writer.finish()) : null;
             try {

@@ -40,6 +40,21 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     private boolean transientReadError;
     private boolean surfaceAttached;
     private boolean pendingStartForSurface;
+    private boolean vodSmoothing;
+    private SurfaceHolder boundHolder;
+    private Surface boundSurface;
+
+    public void enableVodSmoothing() {
+        vodSmoothing = true;
+        playbackSource.enableSegmentValidation();
+        PlaybackLog.info("event=system_vod_smoothing enabled=true");
+    }
+
+    private void clearDisplayBinding() {
+        boundHolder = null;
+        boundSurface = null;
+    }
+
     private static final long RELEASE_WAIT_TIMEOUT_MS = 500;
     private static final ExecutorService RELEASE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "system-media-release");
@@ -168,6 +183,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         playbackSource.close();
         stop();
         resetPreparation();
+        clearDisplayBinding();
         surfaceAttached = false;
         pendingStartForSurface = false;
         mMediaPlayer.reset();
@@ -207,6 +223,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         playbackSource.close();
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
+        clearDisplayBinding();
         surfaceAttached = false;
         pendingStartForSurface = false;
         if (mediaPlayer == null) return;
@@ -262,6 +279,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     public void setSurface(Surface surface) {
         MediaPlayer player = mMediaPlayer;
         if (player == null) return;
+        clearDisplayBinding();
         try {
             player.setSurface(surface);
         } catch (Exception e) {
@@ -277,6 +295,12 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     public void setDisplay(SurfaceHolder holder) {
         MediaPlayer player = mMediaPlayer;
         if (player == null) return;
+        if (vodSmoothing && holder != null && holder == boundHolder && surfaceAttached
+                && boundSurface != null && boundSurface == holder.getSurface() && boundSurface.isValid()) {
+            maybeStartAfterSurface(player);
+            return;
+        }
+        clearDisplayBinding();
         try {
             player.setDisplay(holder);
         } catch (Exception e) {
@@ -286,6 +310,10 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         }
         Surface surface = holder == null ? null : holder.getSurface();
         surfaceAttached = surface != null && surface.isValid();
+        if (vodSmoothing && surfaceAttached) {
+            boundHolder = holder;
+            boundSurface = surface;
+        }
         maybeStartAfterSurface(player);
     }
 
@@ -314,7 +342,16 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         // only support above Android M
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                mMediaPlayer.setPlaybackParams(mMediaPlayer.getPlaybackParams().setSpeed(speed));
+                android.media.PlaybackParams params = mMediaPlayer.getPlaybackParams();
+                if (vodSmoothing && speed == 1f) {
+                    try {
+                        if (params.getSpeed() == 1f) return;
+                    } catch (IllegalStateException unsetSpeed) {
+                        // 未初始化的倍速不能视为正常倍速，仍需应用用户设置。
+                        PlaybackLog.info("event=system_speed_unset");
+                    }
+                }
+                mMediaPlayer.setPlaybackParams(params.setSpeed(speed));
             } catch (Exception e) {
                 mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
             }
@@ -402,6 +439,15 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         return true;
     }
 
+    private static String readFrameCounter(PersistableBundle metrics, String key) {
+        try {
+            // Android 12 的 NuPlayer 写入 Long，getInt 会把类型不匹配误报成零。
+            return FrameCounter.format(metrics.get(key));
+        } catch (RuntimeException e) {
+            return "unavailable";
+        }
+    }
+
     private void logDebugMetricsSummary(MediaPlayer mp) {
         if (mBufferingStartElapsedMs > 0L) {
             mBufferingTotalMs += Math.max(0L, SystemClock.elapsedRealtime() - mBufferingStartElapsedMs);
@@ -415,12 +461,8 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             try {
                 PersistableBundle metrics = mp.getMetrics();
                 if (metrics != null) {
-                    if (metrics.containsKey(MediaPlayer.MetricsConstants.FRAMES)) {
-                        frames = String.valueOf(metrics.getInt(MediaPlayer.MetricsConstants.FRAMES));
-                    }
-                    if (metrics.containsKey(MediaPlayer.MetricsConstants.FRAMES_DROPPED)) {
-                        dropped = String.valueOf(metrics.getInt(MediaPlayer.MetricsConstants.FRAMES_DROPPED));
-                    }
+                    frames = readFrameCounter(metrics, MediaPlayer.MetricsConstants.FRAMES);
+                    dropped = readFrameCounter(metrics, MediaPlayer.MetricsConstants.FRAMES_DROPPED);
                     if (metrics.containsKey(MediaPlayer.MetricsConstants.MIME_TYPE_VIDEO)) {
                         String m = metrics.getString(MediaPlayer.MetricsConstants.MIME_TYPE_VIDEO);
                         if (m != null && !m.isEmpty()) mime = m;
@@ -435,6 +477,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             }
         }
         PlaybackLog.info("SystemPlayerMetrics player=" + System.identityHashCode(this)
+                + " tMs=" + SystemClock.elapsedRealtime() + " scope=release"
                 + " buf701=" + mBufferingStartCount
                 + " buf702=" + mBufferingEndCount
                 + " bufMs=" + mBufferingTotalMs

@@ -12,8 +12,10 @@ import android.view.SurfaceHolder;
 import androidx.annotation.NonNull;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.common.PlaybackParameters;
@@ -24,6 +26,8 @@ import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.LoadControl;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
@@ -36,6 +40,8 @@ import com.github.tvbox.osc.util.HawkUtils;
 import com.github.tvbox.osc.util.PlayerHelper;
 import com.orhanobut.hawk.Hawk;
 
+import java.io.EOFException;
+import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
 
@@ -127,6 +133,30 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             @Override
             public void onDroppedVideoFrames(EventTime time, int count, long elapsedMs) {
                 traceMetric("dropped count=" + count + " intervalMs=" + elapsedMs);
+            }
+
+            @Override
+            public void onLoadError(EventTime time, LoadEventInfo load, MediaLoadData data,
+                                    IOException error, boolean wasCanceled) {
+                if (!PlaybackLog.isEnabled()) return;
+                String category = "io";
+                if (error instanceof ParserException) category = "parser";
+                else if (error instanceof EOFException) category = "unexpected_eof";
+                else if (error instanceof HttpDataSource.HttpDataSourceException) category = "http";
+                PlaybackLog.info("tMs=" + time.realtimeMs + " player=" + System.identityHashCode(ExoMediaPlayer.this)
+                        + " event=exo_load_error loadId=" + load.loadTaskId + " category=" + category
+                        + " dataType=" + data.dataType
+                        + (data.mediaStartTimeMs == C.TIME_UNSET ? "" : " mediaStartMs=" + data.mediaStartTimeMs)
+                        + (data.mediaEndTimeMs == C.TIME_UNSET ? "" : " mediaEndMs=" + data.mediaEndTimeMs));
+            }
+
+            @Override
+            public void onVideoDisabled(EventTime time, DecoderCounters counters) {
+                if (!PlaybackLog.isEnabled()) return;
+                counters.ensureUpdated();
+                PlaybackLog.info("tMs=" + time.realtimeMs + " player=" + System.identityHashCode(ExoMediaPlayer.this)
+                        + " event=exo_video_disabled rendered=" + counters.renderedOutputBufferCount
+                        + " dropped=" + counters.droppedBufferCount + " skipped=" + counters.skippedOutputBufferCount);
             }
 
             @Override

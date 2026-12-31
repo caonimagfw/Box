@@ -48,15 +48,7 @@ public class MyBundledHlsMediaChunkExtractor implements HlsMediaChunkExtractor {
 
     @Override
     public boolean read(ExtractorInput extractorInput) throws IOException {
-        try {
-            return this.extractor.read(extractorInput, POSITION_HOLDER) == Extractor.RESULT_CONTINUE;
-        } catch (IOException e) {
-            e.printStackTrace();
-            if (e instanceof androidx.media3.common.ParserException) {
-                return false;
-            }
-            throw e;
-        }
+        return extractor.read(extractorInput, POSITION_HOLDER) == Extractor.RESULT_CONTINUE;
     }
 
     public boolean isPackedAudioExtractor() {

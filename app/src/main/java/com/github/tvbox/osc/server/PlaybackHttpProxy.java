@@ -64,6 +64,11 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
 
     public static final class Session {
         private Source source;
+        private boolean validateSegments;
+
+        public synchronized void enableSegmentValidation() {
+            validateSegments = true;
+        }
 
         public String wrap(String path, Map<String, String> headers) throws IOException {
             return wrap(path, headers, 0);
@@ -89,6 +94,7 @@ public final class PlaybackHttpProxy extends NanoHTTPD {
                                  PlaylistObserver observer) throws IOException {
             close();
             source = proxy.register(url, headers, client, hlsPrefetchThreads, recoveryRemainingMillis, pool, observer);
+            if (validateSegments && source.prefetcher != null) source.prefetcher.enableSegmentValidation();
             return source.localUrl(url);
         }
 

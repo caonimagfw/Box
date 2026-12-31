@@ -35,6 +35,60 @@ public class PlaybackHttpProxyTest {
     private static final String MEDIA_TYPE = "application/vnd.apple.mpegurl";
     private static final String TS_TYPE = "video/MP2T";
 
+    @Test public void selectedVariantKeepsBoundariesAndBytesAcrossSeeksAndSessions() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.routes.put("/master.m3u8", request -> manifest("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10\nlow.m3u8\n"
+                    + "#EXT-X-STREAM-INF:BANDWIDTH=20\nhigh.m3u8\n"));
+            String raw = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:41\n"
+                    + "#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXTINF:4,\na.ts\n"
+                    + "#EXT-X-DISCONTINUITY\n#EXTINF:5,\nb.ts\n#EXTINF:6,\nc.ts\n#EXT-X-ENDLIST\n";
+            fixture.routes.put("/high.m3u8", request -> manifest(raw));
+            for (int version = 0; version < 3; version++) {
+                int threads = version == 0 ? 0 : 2;
+                byte[][] bodies = markedSegments(version);
+                CountDownLatch next = new CountDownLatch(1);
+                fixture.routes.put("/a.ts", request -> segment(bodies[0]));
+                fixture.routes.put("/b.ts", request -> {
+                    next.countDown();
+                    return segment(bodies[1]);
+                });
+                fixture.routes.put("/c.ts", request -> segment(bodies[2]));
+                String child = fixture.links(fixture.wrap("/master.m3u8", threads, -1)).get(1);
+                List<String> links = fixture.checkedPlaylist(child, raw);
+                assertArrayEquals(bodies[0], fixture.get(links.get(0)));
+                if (threads > 0) assertTrue(next.await(3, TimeUnit.SECONDS));
+                else assertEquals(0, fixture.count("/b.ts"));
+                assertArrayEquals(bodies[1], fixture.get(links.get(1)));
+                int beforeRepeat = fixture.count("/b.ts");
+                assertArrayEquals(bodies[1], fixture.get(links.get(1)));
+                assertEquals(beforeRepeat + (threads == 0 ? 1 : 0), fixture.count("/b.ts"));
+                for (int index : new int[]{2, 0, 2, 1}) {
+                    assertArrayEquals(bodies[index], fixture.get(links.get(index)));
+                }
+            }
+            assertEquals(0, fixture.count("/low.m3u8"));
+        }
+    }
+
+    @Test public void incompatibleTagsStayInPlaceWithoutSpeculativeReads() throws Exception {
+        for (String tag : new String[]{"#EXT-X-GAP", "#EXT-X-BYTERANGE:188@0",
+                "#EXT-X-MAP:URI=\"init.mp4\"", "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\""}) {
+            try (Fixture fixture = new Fixture()) {
+                String raw = media("", "first.ts", tag + "\nnext.ts");
+                fixture.routes.put("/playlist.m3u8", request -> manifest(raw));
+                fixture.routes.put("/first.ts", request -> segment(TS));
+                fixture.routes.put("/next.ts", request -> segment(TS));
+                String first = fixture.checkedPlaylist(fixture.wrap("/playlist.m3u8", 2, -1), raw).get(0);
+                assertArrayEquals(TS, fixture.get(first));
+                assertArrayEquals(TS, fixture.get(first));
+                assertEquals(tag, 2, fixture.count("/first.ts"));
+                assertEquals(tag, 0, fixture.count("/next.ts"));
+                assertEquals(tag, 0, fixture.count("/init.mp4"));
+                assertEquals(tag, 0, fixture.count("/key.bin"));
+            }
+        }
+    }
+
     @Test public void followsOnlyRequestedVariantAndPreservesProtocol() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.routes.put("/entry", request -> {
@@ -55,6 +109,9 @@ public class PlaybackHttpProxyTest {
                     // https://github.com/NanoHttpd/nanohttpd/blob/nanohttpd-project-2.3.1/core/src/main/java/fi/iki/elonen/NanoHTTPD.java#L1648
                     return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
                             TS_TYPE, new ByteArrayInputStream(new byte[0]), TS.length);
+                }
+                if ("\"segment-v1\"".equals(request.getHeaders().get("if-none-match"))) {
+                    return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_MODIFIED, TS_TYPE, "");
                 }
                 if (request.getHeaders().containsKey("range")) {
                     assertEquals("\"segment-v1\"", request.getHeaders().get("if-range"));
@@ -85,11 +142,15 @@ public class PlaybackHttpProxyTest {
                     .header("Range", "bytes=0-2").header("If-Range", "\"segment-v1\""))) {
                 assertEquals(206, response.code());
                 assertEquals("bytes 0-2/" + TS.length, response.header("Content-Range"));
-                assertEquals(3, response.body().bytes().length);
+                assertArrayEquals(new byte[]{0x47, 0, 0}, response.body().bytes());
             }
             assertEquals(3, fixture.count("/segments/one.ts"));
+            try (Response response = fixture.execute(new Request.Builder().url(segments.get(0))
+                    .header("If-None-Match", "\"segment-v1\""))) {
+                assertEquals(304, response.code());
+            }
             assertArrayEquals(TS, fixture.get(segments.get(0)));
-            assertEquals(3, fixture.count("/segments/one.ts"));
+            assertEquals(4, fixture.count("/segments/one.ts"));
         }
     }
 
@@ -206,6 +267,12 @@ public class PlaybackHttpProxyTest {
                     assertEquals(0, fixture.pool.getInUseCount());
                 }
             }
+            byte[] complete = java.util.Arrays.copyOf(markedSegments(1)[0], TS.length + 188);
+            complete[TS.length] = 0x47;
+            fixture.routes.put("/short.ts", request -> segment(complete));
+            assertArrayEquals(complete, fixture.get(url));
+            assertArrayEquals(complete, fixture.get(url));
+            assertEquals(2, fixture.count("/short.ts"));
         }
     }
 
@@ -404,6 +471,68 @@ public class PlaybackHttpProxyTest {
         }
     }
 
+    @Test public void smoothingRejectsOnlyUncommittedDamagedPrefetches() throws Exception {
+        for (boolean enabled : new boolean[]{false, true}) {
+            try (Fixture fixture = new Fixture()) {
+                if (enabled) fixture.session.enableSegmentValidation();
+                byte[] good = continuousPackets();
+                byte[] damaged = good.clone();
+                damaged[188 * 3] = 0;
+                CountDownLatch started = new CountDownLatch(1);
+                AtomicInteger attempts = new AtomicInteger();
+                fixture.routes.put("/index.m3u8", request -> manifest(media("", "first.ts", "second.ts")));
+                fixture.routes.put("/first.ts", request -> segment(good));
+                fixture.routes.put("/second.ts", request -> {
+                    int attempt = attempts.incrementAndGet();
+                    started.countDown();
+                    return segment(attempt == 1 ? damaged : good);
+                });
+                List<String> links = fixture.links(fixture.wrap("/index.m3u8", 2, -1));
+                assertArrayEquals(good, fixture.get(links.get(0)));
+                assertTrue(started.await(3, TimeUnit.SECONDS));
+                assertArrayEquals(enabled ? good : damaged, fixture.get(links.get(1)));
+                assertEquals(enabled ? 2 : 1, attempts.get());
+            }
+        }
+    }
+
+    @Test public void smoothingNeverReplacesBytesAlreadyStreamingToPlayer() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.session.enableSegmentValidation();
+            byte[] good = continuousPackets();
+            byte[] shortPacket = java.util.Arrays.copyOf(good, good.length - 1);
+            fixture.routes.put("/index.m3u8", request -> manifest(media("", "first.ts")));
+            fixture.routes.put("/first.ts", request -> segment(shortPacket));
+            String link = fixture.links(fixture.wrap("/index.m3u8", 2, -1)).get(0);
+            assertArrayEquals(shortPacket, fixture.get(link));
+            assertEquals(1, fixture.count("/first.ts"));
+            fixture.routes.put("/first.ts", request -> segment(good));
+            assertArrayEquals(good, fixture.get(link));
+            assertEquals(2, fixture.count("/first.ts"));
+            assertEquals(0, fixture.pool.getInUseCount());
+        }
+    }
+
+    private static byte[] continuousPackets() {
+        byte[] bytes = TS.clone();
+        for (int offset = 0; offset < bytes.length; offset += 188) {
+            bytes[offset + 1] = 1;
+            bytes[offset + 3] = (byte) (0x10 | ((offset / 188) & 15));
+        }
+        return bytes;
+    }
+
+    static byte[][] markedSegments(int version) {
+        byte[][] bodies = {TS.clone(), TS.clone(), TS.clone()};
+        for (int index = 0; index < bodies.length; index++) {
+            for (int offset = 0; offset < TS.length; offset += 188) {
+                bodies[index][offset + 4] = (byte) ('A' + index);
+                bodies[index][offset + 5] = (byte) version;
+            }
+        }
+        return bodies;
+    }
+
     private static byte[] transportStream() {
         byte[] bytes = new byte[188 * 512];
         for (int i = 0; i < bytes.length; i += 188) bytes[i] = 0x47;
@@ -513,10 +642,20 @@ public class PlaybackHttpProxyTest {
         }
 
         List<String> links(String url) throws IOException {
+            return checkedPlaylist(url, null);
+        }
+
+        List<String> checkedPlaylist(String url, String expected) throws IOException {
             try (Response response = execute(new Request.Builder().url(url))) {
                 assertEquals(200, response.code());
+                String rewritten = response.body().string();
+                if (expected != null) {
+                    String prefix = "http://127.0.0.1:" + proxy.getListeningPort() + "/";
+                    assertEquals(expected.trim(), rewritten.replaceAll(java.util.regex.Pattern.quote(prefix)
+                            + "[^/\\s]+/[^/\\s]+/", "").trim());
+                }
                 List<String> links = new ArrayList<>();
-                for (String line : response.body().string().split("\n")) {
+                for (String line : rewritten.split("\n")) {
                     if (line.startsWith("http://")) links.add(line);
                 }
                 return links;

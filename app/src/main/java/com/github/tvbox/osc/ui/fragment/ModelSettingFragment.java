@@ -507,6 +507,20 @@ public class ModelSettingFragment extends BaseLazyFragment {
             tvVideoPurifyText.setText(Hawk.get(HawkConfig.VIDEO_PURIFY, true) ? "开启" : "关闭");
         });
 
+        TextView smoothing = findViewById(R.id.tvSystemVodSmoothing);
+        smoothing.setText(Hawk.get(HawkConfig.SYSTEM_VOD_SMOOTHING, false)
+                ? R.string.system_vod_smoothing_on : R.string.system_vod_smoothing_off);
+        smoothing.setOnClickListener(view -> {
+            FastClickCheckUtil.check(view);
+            boolean enabled = !Hawk.get(HawkConfig.SYSTEM_VOD_SMOOTHING, false);
+            if (!Hawk.put(HawkConfig.SYSTEM_VOD_SMOOTHING, enabled)) {
+                Toast.makeText(mContext, R.string.system_vod_smoothing_failed, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            smoothing.setText(enabled ? R.string.system_vod_smoothing_on : R.string.system_vod_smoothing_off);
+            if (enabled) Toast.makeText(mContext, R.string.system_vod_smoothing_hint, Toast.LENGTH_LONG).show();
+        });
+
         // Select Buffer Threads -------------------------------------
         findViewById(R.id.llBufferThreads).setOnClickListener(v -> {
             FastClickCheckUtil.check(v);

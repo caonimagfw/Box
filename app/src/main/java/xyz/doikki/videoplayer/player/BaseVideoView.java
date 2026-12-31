@@ -346,6 +346,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     protected void startPrepare(boolean reset) {
         P player = mMediaPlayer;
         long generation = ++prepareGeneration;
+        tracePlayback("prepare", reset ? 1 : 0);
         if (reset) {
             player.reset();
             if (!isCurrentPreparation(player, generation)) return;
@@ -633,7 +634,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         if (PlaybackLog.isEnabled() && (what == AbstractPlayer.MEDIA_INFO_BUFFERING_START
                 || what == AbstractPlayer.MEDIA_INFO_BUFFERING_END
                 || what == AbstractPlayer.MEDIA_INFO_RENDERING_START)) {
-            PlaybackLog.info("PlayerInfo player=" + System.identityHashCode(mMediaPlayer) + " what=" + what);
+            PlaybackLog.info("PlayerInfo player=" + System.identityHashCode(mMediaPlayer) + " what=" + what
+                    + " tMs=" + SystemClock.elapsedRealtime() + " view=" + System.identityHashCode(this)
+                    + " generation=" + prepareGeneration);
         }
         switch (what) {
             case AbstractPlayer.MEDIA_INFO_BUFFERING_START:

@@ -59,19 +59,16 @@ public class HlsPlaylistRewriterTest {
 
     @Test
     public void testCueTagsAndSegmentOrderPreserved() {
-        String m3u8 = "#EXTM3U\n#EXT-X-ENDLIST\n"
-                + "#EXTINF:6.0,\npre.ts\n"
-                + "#EXT-X-CUE-OUT:6.0\n"
-                + "#EXTINF:6.0,\nad.ts\n"
-                + "#EXT-X-CUE-IN\n"
-                + "#EXTINF:6.0,\npost.ts\n";
-        HlsPlaylistRewriter.RewriteResult res = HlsPlaylistRewriter.rewrite(
-                m3u8, "https://vod.example.com/index.m3u8", "http://127.0.0.1:9978/buffer/9/");
-        assertEquals(3, res.segmentUrls.size());
-        assertTrue(res.content.contains("#EXT-X-CUE-OUT:6.0"));
-        assertTrue(res.content.contains("#EXT-X-CUE-IN"));
-        assertTrue(res.content.contains("http://127.0.0.1:9978/buffer/9/seg/0.ts"));
-        assertTrue(res.content.contains("http://127.0.0.1:9978/buffer/9/seg/2.ts"));
+        String m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:41\n"
+                + "#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXTINF:4.0,\npre.ts\n"
+                + "#EXT-X-CUE-OUT:6.0\n#EXT-X-DISCONTINUITY\n#EXTINF:6.0,\nad.ts\n"
+                + "#EXT-X-CUE-IN\n#EXT-X-DISCONTINUITY\n#EXTINF:5.0,\npost.ts\n#EXT-X-ENDLIST\n";
+        String base = "https://vod.example.com/";
+        String proxy = "http://127.0.0.1:9978/buffer/9/";
+        HlsPlaylistRewriter.RewriteResult res = HlsPlaylistRewriter.rewrite(m3u8, base + "index.m3u8", proxy);
+        assertEquals(java.util.Arrays.asList(base + "pre.ts", base + "ad.ts", base + "post.ts"), res.segmentUrls);
+        assertEquals(m3u8.replace("pre.ts", proxy + "seg/0.ts").replace("ad.ts", proxy + "seg/1.ts")
+                .replace("post.ts", proxy + "seg/2.ts"), res.content);
     }
 
     @Test

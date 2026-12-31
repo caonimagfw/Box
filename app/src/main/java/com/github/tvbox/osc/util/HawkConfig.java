@@ -44,6 +44,7 @@ public class HawkConfig {
     public static final String PIC_IN_PIC = "pic_in_pic";   // true = on, false = off
     public static final String VIDEO_PURIFY = "video_purify"; // auto-skip mid-roll ads; does not rewrite playlists
     public static final String PLAY_BUFFER_THREADS = "play_buffer_threads"; // 0=关闭, 2, 4, 6, 8
+    public static final String SYSTEM_VOD_SMOOTHING = "system_vod_smoothing";
     public static final String IJK_CACHE_PLAY = "ijk_cache_play";
 
     public static final String EXO_RENDERER = "exo_renderer";
