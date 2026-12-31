@@ -4,7 +4,9 @@ import android.content.Context;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 
+import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.PlaybackLog;
+import com.orhanobut.hawk.Hawk;
 import com.github.tvbox.osc.player.controller.VodController;
 
 import androidx.annotation.NonNull;
@@ -85,7 +87,11 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
     protected void initPlayer() {
         super.initPlayer();
         if (mMediaPlayer instanceof AndroidMediaPlayer) {
-            ((AndroidMediaPlayer) mMediaPlayer).configureVodPrefetch(hlsPrefetchThreads, recoveryBudgetMillis);
+            AndroidMediaPlayer player = (AndroidMediaPlayer) mMediaPlayer;
+            player.configureVodPrefetch(hlsPrefetchThreads, recoveryBudgetMillis);
+            if (mVideoController instanceof VodController && Hawk.get(HawkConfig.SYSTEM_VOD_SMOOTHING, false)) {
+                player.enableVodSmoothing();
+            }
         }
         mMediaPlayer.setStallRefresh(automatic);
         mMediaPlayer.setResumeTarget(recoveryPosition);

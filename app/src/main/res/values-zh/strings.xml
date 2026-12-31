@@ -79,6 +79,10 @@
     <string name="mn_about">关于</string>
     <string name="mn_purify">自动跳过广告</string>
     <string name="mn_buffer_threads">并发缓冲</string>
+    <string name="system_vod_smoothing_on">系统播放器画面平滑增强（实验）：已开启</string>
+    <string name="system_vod_smoothing_off">系统播放器画面平滑增强（实验）：已关闭</string>
+    <string name="system_vod_smoothing_hint">下次点播生效。减少重复绑定画面和重复设置倍速，检查预取的 TS 分片。如有异常请关闭。</string>
+    <string name="system_vod_smoothing_failed">无法保存画面平滑增强设置</string>
     <string name="mn_ijk_cache_play">IJK缓存</string>
     <string name="mn_reset">重置</string>
     <string name="mn_fastsearch">聚搜</string>

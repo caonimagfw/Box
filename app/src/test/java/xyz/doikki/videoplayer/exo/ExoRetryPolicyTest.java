@@ -23,7 +23,9 @@ public class ExoRetryPolicyTest {
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, 400));
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, 403));
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, 404));
+        assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, -1));
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, -1));
+        assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED, -1));
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED, -1));
         assertFalse(ExoRetryPolicy.isRetryableNetworkError(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, -1));
     }
